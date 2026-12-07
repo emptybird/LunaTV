@@ -2,12 +2,12 @@
 
 'use client';
 
-import Artplayer from 'artplayer';
 import Hls from 'hls.js';
 import { Heart, Radio, Tv } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
 
+import Artplayer from '@/lib/artplayer';
 import {
   deleteFavorite,
   generateStorageKey,
