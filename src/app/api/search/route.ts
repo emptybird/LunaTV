@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { runWithConcurrency } from '@/lib/concurrency';
 import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { yellowWords } from '@/lib/yellow';
@@ -36,24 +37,23 @@ export async function GET(request: NextRequest) {
   const config = await getConfig();
   const apiSites = await getAvailableApiSites(authInfo.username);
 
-  // 添加超时控制和错误处理，避免慢接口拖累整体响应
-  const searchPromises = apiSites.map((site) =>
-    Promise.race([
-      searchFromApi(site, query),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error(`${site.name} timeout`)), 20000)
-      ),
-    ]).catch((err) => {
-      console.warn(`搜索失败 ${site.name}:`, err.message);
-      return []; // 返回空数组而不是抛出错误
-    })
-  );
+  // 使用受控并发池避免在 Workers 中触发同时出站连接上限（6）
+  const searchTasks = apiSites.map((site) => async () => {
+    try {
+      return await Promise.race([
+        searchFromApi(site, query),
+        new Promise<any[]>((_, reject) =>
+          setTimeout(() => reject(new Error(`${site.name} timeout`)), 20000)
+        ),
+      ]);
+    } catch (err: any) {
+      console.warn(`搜索失败 ${site.name}:`, err?.message || err);
+      return [];
+    }
+  });
 
   try {
-    const results = await Promise.allSettled(searchPromises);
-    const successResults = results
-      .filter((result) => result.status === 'fulfilled')
-      .map((result) => (result as PromiseFulfilledResult<any>).value);
+    const successResults = await runWithConcurrency(searchTasks, 4);
     let flattenedResults = successResults.flat();
     if (!config.SiteConfig.DisableYellowFilter) {
       flattenedResults = flattenedResults.filter((result) => {

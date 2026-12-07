@@ -79,7 +79,7 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: '不能删除配置文件中的直播源' }, { status: 400 });
         }
 
-        deleteCachedLiveChannels(key);
+        await deleteCachedLiveChannels(key);
 
         config.LiveConfig.splice(deleteIndex, 1);
         break;

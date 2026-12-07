@@ -87,6 +87,8 @@ const STORAGE_TYPE = (() => {
       | 'localstorage'
       | 'redis'
       | 'upstash'
+      | 'kvrocks'
+      | 'd1'
       | undefined) ||
     'localstorage';
   return raw;

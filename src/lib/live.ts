@@ -25,27 +25,54 @@ export interface LiveChannels {
   };
 }
 
-const cachedLiveChannels: { [key: string]: LiveChannels } = {};
+const MEMORY_CACHE_TTL_MS = 10 * 60 * 1000; // 10 分钟热缓存
+const PERSISTENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 小时持久化缓存（匹配 Cron 周期）
 
-export function deleteCachedLiveChannels(key: string) {
+const cachedLiveChannels: {
+  [key: string]: { data: LiveChannels; updatedAt: number };
+} = {};
+
+export async function deleteCachedLiveChannels(key: string) {
   delete cachedLiveChannels[key];
+  try {
+    await db.deleteLiveCache(key);
+  } catch {
+    // 忽略持久化缓存删除异常
+  }
 }
 
-export async function getCachedLiveChannels(key: string): Promise<LiveChannels | null> {
-  if (!cachedLiveChannels[key]) {
-    const config = await getConfig();
-    const liveInfo = config.LiveConfig?.find(live => live.key === key);
-    if (!liveInfo) {
-      return null;
-    }
-    const channelNum = await refreshLiveChannels(liveInfo);
-    if (channelNum === 0) {
-      return null;
-    }
-    liveInfo.channelNumber = channelNum;
-    await db.saveAdminConfig(config);
+export async function getCachedLiveChannels(
+  key: string
+): Promise<LiveChannels | null> {
+  const now = Date.now();
+  const memEntry = cachedLiveChannels[key];
+  if (memEntry && now - memEntry.updatedAt < MEMORY_CACHE_TTL_MS) {
+    return memEntry.data;
   }
-  return cachedLiveChannels[key] || null;
+
+  // 无状态 Workers 冷启动时优先尝试读取持久化缓存（如 D1 live_cache）
+  try {
+    const persisted = await db.getLiveCache<LiveChannels>(key);
+    if (persisted && now - persisted.updatedAt < PERSISTENT_CACHE_TTL_MS) {
+      cachedLiveChannels[key] = persisted;
+      return persisted.data;
+    }
+  } catch {
+    // 持久化缓存不可用时降级为直接拉取
+  }
+
+  const config = await getConfig();
+  const liveInfo = config.LiveConfig?.find((live) => live.key === key);
+  if (!liveInfo) {
+    return null;
+  }
+  const channelNum = await refreshLiveChannels(liveInfo);
+  if (channelNum === 0) {
+    return null;
+  }
+  liveInfo.channelNumber = channelNum;
+  await db.saveAdminConfig(config);
+  return cachedLiveChannels[key]?.data || null;
 }
 
 export async function refreshLiveChannels(liveInfo: {
@@ -70,13 +97,28 @@ export async function refreshLiveChannels(liveInfo: {
   const data = await response.text();
   const result = parseM3U(liveInfo.key, data);
   const epgUrl = liveInfo.epg || result.tvgUrl;
-  const epgs = await parseEpg(epgUrl, liveInfo.ua || defaultUA, result.channels.map(channel => channel.tvgId).filter(tvgId => tvgId));
-  cachedLiveChannels[liveInfo.key] = {
+  const epgs = await parseEpg(
+    epgUrl,
+    liveInfo.ua || defaultUA,
+    result.channels
+      .map((channel) => channel.tvgId)
+      .filter((tvgId) => tvgId)
+  );
+  const payload: LiveChannels = {
     channelNumber: result.channels.length,
     channels: result.channels,
     epgUrl: epgUrl,
     epgs: epgs,
   };
+  cachedLiveChannels[liveInfo.key] = {
+    data: payload,
+    updatedAt: Date.now(),
+  };
+  try {
+    await db.setLiveCache(liveInfo.key, payload);
+  } catch {
+    // 写入持久化缓存失败时保留内存缓存，不影响主流程
+  }
   return result.channels.length;
 }
 

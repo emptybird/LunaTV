@@ -1,7 +1,9 @@
 /* eslint-disable no-console,@typescript-eslint/no-explicit-any */
 
+import * as nextServer from 'next/server';
 import { NextRequest, NextResponse } from 'next/server';
 
+import { runWithConcurrency } from '@/lib/concurrency';
 import { getConfig, refineConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
@@ -21,6 +23,21 @@ export async function GET(request: NextRequest) {
   try {
     console.log('Cron job triggered:', new Date().toISOString());
 
+    const { searchParams } = new URL(request.url);
+    const isSyncCron =
+      searchParams.get('sync') === '1' ||
+      Boolean(request.headers.get('x-cloudflare-cron'));
+
+    // Cloudflare Cron Trigger（经由 worker/index.ts scheduled()）直接同步等待完成
+    if (isSyncCron) {
+      await cronJob();
+      return NextResponse.json({
+        success: true,
+        message: 'Cron job completed',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
     if (runningJob) {
       return NextResponse.json({
         success: true,
@@ -39,17 +56,32 @@ export async function GET(request: NextRequest) {
     }
 
     lastRunAt = now;
-    runningJob = cronJob()
-      .catch((err) => {
-        console.error('Cron job failed:', err);
-      })
-      .finally(() => {
-        runningJob = null;
-      });
+    const execute = async () => {
+      runningJob = cronJob()
+        .catch((err) => {
+          console.error('Cron job failed:', err);
+        })
+        .finally(() => {
+          runningJob = null;
+        });
+      await runningJob;
+    };
+
+    // 使用 next/server 的 after()（vinext / Next 15+ 支持）将后台任务绑定到 Workers waitUntil，避免响应返回后被中止
+    const scheduleAfter = (
+      nextServer as unknown as {
+        after?: (task: () => void | Promise<void>) => void;
+      }
+    ).after;
+    if (typeof scheduleAfter === 'function') {
+      scheduleAfter(execute);
+    } else {
+      await execute();
+    }
 
     return NextResponse.json({
       success: true,
-      message: 'Cron job executed successfully',
+      message: 'Cron job scheduled successfully',
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
@@ -76,21 +108,23 @@ async function cronJob() {
 async function refreshAllLiveChannels() {
   const config = await getConfig();
 
-  // 并发刷新所有启用的直播源
-  const refreshPromises = (config.LiveConfig || [])
-    .filter(liveInfo => !liveInfo.disabled)
-    .map(async (liveInfo) => {
+  // 受控并发刷新启用的直播源（避免触碰 Workers 并发出站连接限制）
+  const refreshTasks = (config.LiveConfig || [])
+    .filter((liveInfo) => !liveInfo.disabled)
+    .map((liveInfo) => async () => {
       try {
         const nums = await refreshLiveChannels(liveInfo);
         liveInfo.channelNumber = nums;
       } catch (error) {
-        console.error(`刷新直播源失败 [${liveInfo.name || liveInfo.key}]:`, error);
+        console.error(
+          `刷新直播源失败 [${liveInfo.name || liveInfo.key}]:`,
+          error
+        );
         liveInfo.channelNumber = 0;
       }
     });
 
-  // 等待所有刷新任务完成
-  await Promise.all(refreshPromises);
+  await runWithConcurrency(refreshTasks, 2);
 
   // 保存配置
   await db.saveAdminConfig(config);
@@ -173,23 +207,6 @@ async function refreshRecordAndFavorites() {
       return promise;
     };
 
-    // 并发限制工具
-    const runWithConcurrency = async <T>(
-      tasks: (() => Promise<T>)[],
-      concurrency: number
-    ): Promise<T[]> => {
-      const results: T[] = [];
-      let index = 0;
-      const worker = async () => {
-        while (index < tasks.length) {
-          const i = index++;
-          results[i] = await tasks[i]();
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()));
-      return results;
-    };
-
     // 处理单个用户的播放记录和收藏
     const processUser = async (user: string) => {
       console.log(`开始处理用户: ${user}`);
@@ -240,7 +257,7 @@ async function refreshRecordAndFavorites() {
           }
         });
 
-        await runWithConcurrency(tasks, 5);
+        await runWithConcurrency(tasks, 2);
         console.log(`播放记录处理完成: ${processedRecords}/${totalRecords}`);
       } catch (err) {
         console.error(`获取用户播放记录失败 (${user}):`, err);
@@ -292,16 +309,16 @@ async function refreshRecordAndFavorites() {
           }
         });
 
-        await runWithConcurrency(tasks, 5);
+        await runWithConcurrency(tasks, 2);
         console.log(`收藏处理完成: ${processedFavorites}/${totalFavorites}`);
       } catch (err) {
         console.error(`获取用户收藏失败 (${user}):`, err);
       }
     };
 
-    // 用户间并发处理（限制 3 个用户同时处理）
+    // 用户间并发处理（2 用户 × 2 记录 = 最多 4 个并发出站连接，兼容 Workers 6 连接上限）
     const userTasks = users.map((user) => () => processUser(user));
-    await runWithConcurrency(userTasks, 3);
+    await runWithConcurrency(userTasks, 2);
 
     console.log('刷新播放记录/收藏任务完成');
   } catch (err) {

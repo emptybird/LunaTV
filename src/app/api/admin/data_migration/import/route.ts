@@ -90,22 +90,22 @@ export async function POST(req: NextRequest) {
     for (const username in userData) {
       const user = userData[username];
 
-      // 重新注册用户（包含密码）
+      // 重新注册用户（保留已有哈希或自动哈希明文密码）
       if (user.password) {
-        await db.registerUser(username, user.password);
+        await db.importUser(username, user.password);
       }
 
       // 导入播放记录
       if (user.playRecords) {
         for (const [key, record] of Object.entries(user.playRecords)) {
-          await (db as any).storage.setPlayRecord(username, key, record);
+          await db.savePlayRecordByKey(username, key, record as any);
         }
       }
 
       // 导入收藏夹
       if (user.favorites) {
         for (const [key, favorite] of Object.entries(user.favorites)) {
-          await (db as any).storage.setFavorite(username, key, favorite);
+          await db.saveFavoriteByKey(username, key, favorite as any);
         }
       }
 

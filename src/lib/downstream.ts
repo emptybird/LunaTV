@@ -157,10 +157,8 @@ export async function searchFromApi(
     // 确定需要获取的额外页数
     const pagesToFetch = Math.min(pageCount - 1, MAX_SEARCH_PAGES - 1);
 
-    // 如果有额外页数，获取更多页的结果
+    // 如果有额外页数，顺序拉取该源后续分页（外层已按多源并发池执行，避免超过 Workers 6 并发连接上限）
     if (pagesToFetch > 0) {
-      const additionalPagePromises = [];
-
       for (let page = 2; page <= pagesToFetch + 1; page++) {
         const pageUrl =
           apiBaseUrl +
@@ -168,24 +166,17 @@ export async function searchFromApi(
             .replace('{query}', encodeURIComponent(query))
             .replace('{page}', page.toString());
 
-        const pagePromise = (async () => {
-          // 使用新的缓存搜索函数处理分页
-          const pageResult = await searchWithCache(apiSite, query, page, pageUrl, 8000);
-          return pageResult.results;
-        })();
-
-        additionalPagePromises.push(pagePromise);
-      }
-
-      // 等待所有额外页的结果
-      const additionalResults = await Promise.all(additionalPagePromises);
-
-      // 合并所有页的结果
-      additionalResults.forEach((pageResults) => {
-        if (pageResults.length > 0) {
-          results.push(...pageResults);
+        const pageResult = await searchWithCache(
+          apiSite,
+          query,
+          page,
+          pageUrl,
+          8000
+        );
+        if (pageResult.results.length > 0) {
+          results.push(...pageResult.results);
         }
-      });
+      }
     }
 
     return results;

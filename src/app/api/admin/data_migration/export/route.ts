@@ -118,17 +118,10 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// 辅助函数：获取用户密码（通过数据库直接访问）
+// 辅助函数：获取用户密码哈希（兼容 D1、Upstash、Redis 等所有存储后端）
 async function getUserPassword(username: string): Promise<string | null> {
   try {
-    // 使用 Redis 存储的直接访问方法
-    const storage = (db as any).storage;
-    if (storage && typeof storage.client?.get === 'function') {
-      const passwordKey = `u:${username}:pwd`;
-      const password = await storage.client.get(passwordKey);
-      return password;
-    }
-    return null;
+    return await db.getUserPasswordHash(username);
   } catch (error) {
     console.error(`获取用户 ${username} 密码失败:`, error);
     return null;

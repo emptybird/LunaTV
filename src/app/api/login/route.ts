@@ -6,14 +6,18 @@ import { db } from '@/lib/db';
 
 export const runtime = 'nodejs';
 
-// 读取存储类型环境变量，默认 localstorage
-const STORAGE_TYPE =
-  (process.env.NEXT_PUBLIC_STORAGE_TYPE as
-    | 'localstorage'
-    | 'redis'
-    | 'upstash'
-    | 'kvrocks'
-    | undefined) || 'localstorage';
+// 运行时动态读取存储类型，默认 localstorage
+function getCurrentStorageType() {
+  return (
+    (process.env.NEXT_PUBLIC_STORAGE_TYPE as
+      | 'localstorage'
+      | 'redis'
+      | 'upstash'
+      | 'kvrocks'
+      | 'd1'
+      | undefined) || 'localstorage'
+  );
+}
 
 // 生成签名
 async function generateSignature(
@@ -85,7 +89,7 @@ export async function POST(req: NextRequest) {
   const useSecureCookie = isHttpsRequest(req);
   try {
     // 本地 / localStorage 模式——仅校验固定密码
-    if (STORAGE_TYPE === 'localstorage') {
+    if (getCurrentStorageType() === 'localstorage') {
       const envPassword = process.env.PASSWORD;
 
       // 未配置 PASSWORD 时直接放行

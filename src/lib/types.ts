@@ -89,6 +89,15 @@ export interface IStorage {
   // 密码迁移（明文 → 加盐哈希）
   migratePasswords?(): Promise<void>;
 
+  // 备份导入/导出辅助方法（供非 Redis 存储如 D1 使用）
+  getUserPasswordHash?(userName: string): Promise<string | null>;
+  importUser?(userName: string, passwordOrHash: string): Promise<void>;
+
+  // 直播源持久化缓存（可选，无状态环境跨请求复用）
+  getLiveCache?<T>(sourceKey: string): Promise<{ data: T; updatedAt: number } | null>;
+  setLiveCache?<T>(sourceKey: string, data: T): Promise<void>;
+  deleteLiveCache?(sourceKey: string): Promise<void>;
+
   // 数据清理相关
   clearAllData(): Promise<void>;
 }

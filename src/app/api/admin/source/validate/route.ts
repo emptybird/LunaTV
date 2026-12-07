@@ -3,8 +3,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
-import { getConfig } from '@/lib/config';
-import { API_CONFIG } from '@/lib/config';
+import { runWithConcurrency } from '@/lib/concurrency';
+import { API_CONFIG, getConfig } from '@/lib/config';
 
 export const runtime = 'nodejs';
 
@@ -68,20 +68,21 @@ export async function GET(request: NextRequest) {
       // 记录已完成的源数量
       let completedSources = 0;
 
-      // 为每个源创建验证 Promise
-      const validationPromises = apiSites.map(async (site) => {
+      // 为每个源创建受控并发验证任务（最多 4 并发，避免触碰 Workers 6 连接限制）
+      const validationTasks = apiSites.map((site) => async () => {
+        if (streamClosed) return;
         try {
           // 构建搜索URL，只获取第一页
           const searchUrl = `${site.api}?ac=videolist&wd=${encodeURIComponent(searchKeyword)}`;
 
           // 设置超时控制
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 10000);
+          const abortController = new AbortController();
+          const timeoutId = setTimeout(() => abortController.abort(), 10000);
 
           try {
             const response = await fetch(searchUrl, {
               headers: API_CONFIG.search.headers,
-              signal: controller.signal,
+              signal: abortController.signal,
             });
 
             clearTimeout(timeoutId);
@@ -90,7 +91,7 @@ export async function GET(request: NextRequest) {
               throw new Error(`HTTP ${response.status}`);
             }
 
-            const data = await response.json() as any;
+            const data = (await response.json()) as any;
 
             // 检查结果是否有效
             let status: 'valid' | 'no_results' | 'invalid';
@@ -122,7 +123,7 @@ export async function GET(request: NextRequest) {
               const sourceEvent = `data: ${JSON.stringify({
                 type: 'source_result',
                 source: site.key,
-                status
+                status,
               })}\n\n`;
 
               if (!safeEnqueue(encoder.encode(sourceEvent))) {
@@ -130,11 +131,9 @@ export async function GET(request: NextRequest) {
                 return;
               }
             }
-
           } finally {
             clearTimeout(timeoutId);
           }
-
         } catch (error) {
           console.warn(`验证失败 ${site.name}:`, error);
 
@@ -145,7 +144,7 @@ export async function GET(request: NextRequest) {
             const errorEvent = `data: ${JSON.stringify({
               type: 'source_error',
               source: site.key,
-              status: 'invalid'
+              status: 'invalid',
             })}\n\n`;
 
             if (!safeEnqueue(encoder.encode(errorEvent))) {
@@ -154,29 +153,25 @@ export async function GET(request: NextRequest) {
             }
           }
         }
-
-        // 检查是否所有源都已完成
-        if (completedSources === apiSites.length) {
-          if (!streamClosed) {
-            // 发送最终完成事件
-            const completeEvent = `data: ${JSON.stringify({
-              type: 'complete',
-              completedSources
-            })}\n\n`;
-
-            if (safeEnqueue(encoder.encode(completeEvent))) {
-              try {
-                controller.close();
-              } catch (error) {
-                console.warn('Failed to close controller:', error);
-              }
-            }
-          }
-        }
       });
 
-      // 等待所有验证完成
-      await Promise.allSettled(validationPromises);
+      // 按受控并发执行所有验证任务
+      await runWithConcurrency(validationTasks, 4);
+
+      if (!streamClosed) {
+        const completeEvent = `data: ${JSON.stringify({
+          type: 'complete',
+          completedSources,
+        })}\n\n`;
+
+        if (safeEnqueue(encoder.encode(completeEvent))) {
+          try {
+            controller.close();
+          } catch (error) {
+            console.warn('Failed to close controller:', error);
+          }
+        }
+      }
     },
 
     cancel() {

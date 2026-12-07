@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { runWithConcurrency } from '@/lib/concurrency';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { refreshLiveChannels } from '@/lib/live';
@@ -25,10 +26,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 并发刷新所有启用的直播源
-    const refreshPromises = (config.LiveConfig || [])
-      .filter(liveInfo => !liveInfo.disabled)
-      .map(async (liveInfo) => {
+    // 受控并发刷新所有启用的直播源
+    const refreshTasks = (config.LiveConfig || [])
+      .filter((liveInfo) => !liveInfo.disabled)
+      .map((liveInfo) => async () => {
         try {
           const nums = await refreshLiveChannels(liveInfo);
           liveInfo.channelNumber = nums;
@@ -37,8 +38,7 @@ export async function POST(request: NextRequest) {
         }
       });
 
-    // 等待所有刷新任务完成
-    await Promise.all(refreshPromises);
+    await runWithConcurrency(refreshTasks, 2);
 
     // 保存配置
     await db.saveAdminConfig(config);

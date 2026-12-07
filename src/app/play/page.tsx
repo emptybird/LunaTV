@@ -1630,8 +1630,14 @@ function PlayPageClient() {
       artPlayerRef.current.on('video:timeupdate', () => {
         const now = Date.now();
         let interval = 5000;
-        if (process.env.NEXT_PUBLIC_STORAGE_TYPE === 'upstash') {
+        const runtimeStorageType =
+          (typeof window !== 'undefined' &&
+            (window as any).RUNTIME_CONFIG?.STORAGE_TYPE) ||
+          process.env.NEXT_PUBLIC_STORAGE_TYPE;
+        if (runtimeStorageType === 'upstash') {
           interval = 20000;
+        } else if (runtimeStorageType === 'd1') {
+          interval = 15000;
         }
         if (now - lastSaveTimeRef.current > interval) {
           saveCurrentPlayProgress();

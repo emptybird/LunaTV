@@ -17,8 +17,7 @@ const CACHE_CLEANUP_INTERVAL_MS = 5 * 60 * 1000; // 5分钟清理一次
 const MAX_CACHE_SIZE = 1000; // 最大缓存条目数量
 const SEARCH_CACHE: Map<string, CachedPageEntry> = new Map();
 
-// 自动清理定时器
-let cleanupTimer: NodeJS.Timeout | null = null;
+// 上次惰性清理时间戳（不使用常驻 setInterval，以兼容 Cloudflare Workers）
 let lastCleanupTime = 0;
 
 /**
@@ -60,9 +59,6 @@ export function setCachedSearchPage(
   data: SearchResult[],
   pageCount?: number
 ): void {
-  // 惰性启动自动清理
-  ensureAutoCleanupStarted();
-
   // 惰性清理：每次写入时检查是否需要清理
   const now = Date.now();
   if (now - lastCleanupTime > CACHE_CLEANUP_INTERVAL_MS) {
@@ -76,15 +72,6 @@ export function setCachedSearchPage(
     data,
     pageCount,
   });
-}
-
-/**
- * 确保自动清理已启动（惰性初始化）
- */
-function ensureAutoCleanupStarted(): void {
-  if (!cleanupTimer) {
-    startAutoCleanup();
-  }
 }
 
 /**
@@ -125,20 +112,4 @@ function performCacheCleanup(): { expired: number; total: number; sizeLimited: n
     total: SEARCH_CACHE.size,
     sizeLimited: sizeLimitedDeleted
   };
-}
-
-/**
- * 启动自动清理定时器
- */
-function startAutoCleanup(): void {
-  if (cleanupTimer) return; // 避免重复启动
-
-  cleanupTimer = setInterval(() => {
-    performCacheCleanup();
-  }, CACHE_CLEANUP_INTERVAL_MS);
-
-  // 在 Node.js 环境中避免阻止程序退出
-  if (typeof process !== 'undefined' && cleanupTimer.unref) {
-    cleanupTimer.unref();
-  }
 }

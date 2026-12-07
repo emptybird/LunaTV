@@ -1,23 +1,32 @@
 /* eslint-disable no-console, @typescript-eslint/no-explicit-any, @typescript-eslint/no-non-null-assertion */
 
 import { AdminConfig } from './admin.types';
+import { D1Storage } from './d1.db';
 import { KvrocksStorage } from './kvrocks.db';
 import { RedisStorage } from './redis.db';
 import { Favorite, IStorage, PlayRecord, SkipConfig } from './types';
 import { UpstashRedisStorage } from './upstash.db';
 
-// storage type 常量: 'localstorage' | 'redis' | 'upstash'，默认 'localstorage'
-const STORAGE_TYPE =
-  (process.env.NEXT_PUBLIC_STORAGE_TYPE as
-    | 'localstorage'
-    | 'redis'
-    | 'upstash'
-    | 'kvrocks'
-    | undefined) || 'localstorage';
+export type StorageType =
+  | 'localstorage'
+  | 'redis'
+  | 'upstash'
+  | 'kvrocks'
+  | 'd1';
 
-// 创建存储实例
-function createStorage(): IStorage {
-  switch (STORAGE_TYPE) {
+// 动态读取当前存储类型，避免在 Cloudflare Workers 模块初始化阶段过早固化环境变量
+export function getStorageType(): StorageType {
+  return (
+    (process.env.NEXT_PUBLIC_STORAGE_TYPE as StorageType | undefined) ||
+    'localstorage'
+  );
+}
+
+// 创建存储实例（按需延迟创建，不在模块顶层触发任何网络/IO）
+function createStorage(storageType: StorageType): IStorage {
+  switch (storageType) {
+    case 'd1':
+      return new D1Storage();
     case 'redis':
       return new RedisStorage();
     case 'upstash':
@@ -32,10 +41,13 @@ function createStorage(): IStorage {
 
 // 单例存储实例
 let storageInstance: IStorage | null = null;
+let storageInstanceType: StorageType | null = null;
 
 function getStorage(): IStorage {
-  if (!storageInstance) {
-    storageInstance = createStorage();
+  const currentType = getStorageType();
+  if (!storageInstance || storageInstanceType !== currentType) {
+    storageInstance = createStorage(currentType);
+    storageInstanceType = currentType;
   }
   return storageInstance;
 }
@@ -47,30 +59,52 @@ export function generateStorageKey(source: string, id: string): string {
 
 // 导出便捷方法
 export class DbManager {
-  private storage: IStorage;
+  private migrated = false;
   private migrationPromise: Promise<void> | null = null;
 
-  constructor() {
-    this.storage = getStorage();
-    // 启动时自动触发数据迁移（异步，不阻塞构造）
-    if (this.storage && typeof this.storage.migrateData === 'function') {
-      this.migrationPromise = this.storage.migrateData().then(async () => {
-        // 数据结构迁移完成后，执行密码哈希迁移
-        if (typeof this.storage.migratePasswords === 'function') {
-          await this.storage.migratePasswords();
-        }
-      }).catch((err) => {
-        console.error('数据迁移异常:', err);
-      });
-    }
+  /**
+   * 惰性获取当前存储后端（禁止在模块全局作用域发起 I/O，兼容 Cloudflare Workers）
+   */
+  public get storage(): IStorage {
+    return getStorage();
   }
 
-  /** 等待迁移完成（内部方法，首次调用后 migrationPromise 会被置空） */
+  /** 在首次请求内惰性执行必要的数据迁移（仅针对实现迁移钩子的存储后端） */
   private async ensureMigrated(): Promise<void> {
-    if (this.migrationPromise) {
-      await this.migrationPromise;
-      this.migrationPromise = null;
+    if (this.migrated) return;
+
+    const currentStorage = this.storage;
+    if (!currentStorage) {
+      this.migrated = true;
+      return;
     }
+
+    if (
+      typeof currentStorage.migrateData !== 'function' &&
+      typeof currentStorage.migratePasswords !== 'function'
+    ) {
+      this.migrated = true;
+      return;
+    }
+
+    if (!this.migrationPromise) {
+      this.migrationPromise = (async () => {
+        try {
+          if (typeof currentStorage.migrateData === 'function') {
+            await currentStorage.migrateData();
+          }
+          if (typeof currentStorage.migratePasswords === 'function') {
+            await currentStorage.migratePasswords();
+          }
+          this.migrated = true;
+        } catch (err) {
+          console.error('数据迁移异常:', err);
+          this.migrationPromise = null;
+        }
+      })();
+    }
+
+    await this.migrationPromise;
   }
 
   // 播放记录相关方法
@@ -90,6 +124,14 @@ export class DbManager {
     record: PlayRecord
   ): Promise<void> {
     const key = generateStorageKey(source, id);
+    await this.storage.setPlayRecord(userName, key, record);
+  }
+
+  async savePlayRecordByKey(
+    userName: string,
+    key: string,
+    record: PlayRecord
+  ): Promise<void> {
     await this.storage.setPlayRecord(userName, key, record);
   }
 
@@ -133,6 +175,14 @@ export class DbManager {
     await this.storage.setFavorite(userName, key, favorite);
   }
 
+  async saveFavoriteByKey(
+    userName: string,
+    key: string,
+    favorite: Favorite
+  ): Promise<void> {
+    await this.storage.setFavorite(userName, key, favorite);
+  }
+
   async getAllFavorites(
     userName: string
   ): Promise<{ [key: string]: Favorite }> {
@@ -167,6 +217,25 @@ export class DbManager {
     await this.storage.registerUser(userName, password);
   }
 
+  async importUser(userName: string, passwordOrHash: string): Promise<void> {
+    if (typeof this.storage.importUser === 'function') {
+      await this.storage.importUser(userName, passwordOrHash);
+    } else {
+      await this.storage.registerUser(userName, passwordOrHash);
+    }
+  }
+
+  async getUserPasswordHash(userName: string): Promise<string | null> {
+    const currentStorage = this.storage as any;
+    if (typeof currentStorage?.getUserPasswordHash === 'function') {
+      return currentStorage.getUserPasswordHash(userName);
+    }
+    if (currentStorage && typeof currentStorage.client?.get === 'function') {
+      return currentStorage.client.get(`u:${userName}:pwd`);
+    }
+    return null;
+  }
+
   async verifyUser(userName: string, password: string): Promise<boolean> {
     return this.storage.verifyUser(userName, password);
   }
@@ -193,13 +262,16 @@ export class DbManager {
     await this.storage.addSearchHistory(userName, keyword);
   }
 
-  async deleteSearchHistory(userName: string, keyword?: string): Promise<void> {
+  async deleteSearchHistory(
+    userName: string,
+    keyword?: string
+  ): Promise<void> {
     await this.storage.deleteSearchHistory(userName, keyword);
   }
 
   // 获取全部用户名
   async getAllUsers(): Promise<string[]> {
-    if (typeof (this.storage as any).getAllUsers === 'function') {
+    if (typeof (this.storage as any)?.getAllUsers === 'function') {
       return (this.storage as any).getAllUsers();
     }
     return [];
@@ -207,14 +279,14 @@ export class DbManager {
 
   // ---------- 管理员配置 ----------
   async getAdminConfig(): Promise<AdminConfig | null> {
-    if (typeof (this.storage as any).getAdminConfig === 'function') {
+    if (typeof (this.storage as any)?.getAdminConfig === 'function') {
       return (this.storage as any).getAdminConfig();
     }
     return null;
   }
 
   async saveAdminConfig(config: AdminConfig): Promise<void> {
-    if (typeof (this.storage as any).setAdminConfig === 'function') {
+    if (typeof (this.storage as any)?.setAdminConfig === 'function') {
       await (this.storage as any).setAdminConfig(config);
     }
   }
@@ -225,7 +297,7 @@ export class DbManager {
     source: string,
     id: string
   ): Promise<SkipConfig | null> {
-    if (typeof (this.storage as any).getSkipConfig === 'function') {
+    if (typeof (this.storage as any)?.getSkipConfig === 'function') {
       return (this.storage as any).getSkipConfig(userName, source, id);
     }
     return null;
@@ -237,7 +309,7 @@ export class DbManager {
     id: string,
     config: SkipConfig
   ): Promise<void> {
-    if (typeof (this.storage as any).setSkipConfig === 'function') {
+    if (typeof (this.storage as any)?.setSkipConfig === 'function') {
       await (this.storage as any).setSkipConfig(userName, source, id, config);
     }
   }
@@ -247,7 +319,7 @@ export class DbManager {
     source: string,
     id: string
   ): Promise<void> {
-    if (typeof (this.storage as any).deleteSkipConfig === 'function') {
+    if (typeof (this.storage as any)?.deleteSkipConfig === 'function') {
       await (this.storage as any).deleteSkipConfig(userName, source, id);
     }
   }
@@ -255,15 +327,37 @@ export class DbManager {
   async getAllSkipConfigs(
     userName: string
   ): Promise<{ [key: string]: SkipConfig }> {
-    if (typeof (this.storage as any).getAllSkipConfigs === 'function') {
+    if (typeof (this.storage as any)?.getAllSkipConfigs === 'function') {
       return (this.storage as any).getAllSkipConfigs(userName);
     }
     return {};
   }
 
+  // ---------- 直播源持久化缓存 ----------
+  async getLiveCache<T>(
+    sourceKey: string
+  ): Promise<{ data: T; updatedAt: number } | null> {
+    if (typeof this.storage?.getLiveCache === 'function') {
+      return this.storage.getLiveCache<T>(sourceKey);
+    }
+    return null;
+  }
+
+  async setLiveCache<T>(sourceKey: string, data: T): Promise<void> {
+    if (typeof this.storage?.setLiveCache === 'function') {
+      await this.storage.setLiveCache<T>(sourceKey, data);
+    }
+  }
+
+  async deleteLiveCache(sourceKey: string): Promise<void> {
+    if (typeof this.storage?.deleteLiveCache === 'function') {
+      await this.storage.deleteLiveCache(sourceKey);
+    }
+  }
+
   // ---------- 数据清理 ----------
   async clearAllData(): Promise<void> {
-    if (typeof (this.storage as any).clearAllData === 'function') {
+    if (typeof (this.storage as any)?.clearAllData === 'function') {
       await (this.storage as any).clearAllData();
     } else {
       throw new Error('存储类型不支持清空数据操作');
@@ -271,5 +365,5 @@ export class DbManager {
   }
 }
 
-// 导出默认实例
+// 导出默认实例（构造函数零 I/O）
 export const db = new DbManager();

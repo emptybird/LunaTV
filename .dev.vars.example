@@ -1,0 +1,7 @@
+# 复制本文件为 .dev.vars 用于本地开发（已加入 .gitignore，不会提交）
+# 生产环境请通过 secrets 上传，不要提交到仓库
+
+USERNAME=admin
+PASSWORD=change_me_to_a_strong_password
+# 可选：覆盖默认站点公告
+# ANNOUNCEMENT=欢迎使用 LunaTV
