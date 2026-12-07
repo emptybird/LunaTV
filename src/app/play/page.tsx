@@ -21,6 +21,11 @@ import {
   saveSkipConfig,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import {
+  filterMatchingPlaySources,
+  mergeUniqueSources,
+  PLAY_SEARCH_DEFAULTS,
+} from '@/lib/play-search';
 import { SearchResult } from '@/lib/types';
 import { getVideoResolutionFromM3u8, processImageUrl } from '@/lib/utils';
 
@@ -183,7 +188,15 @@ function PlayPageClient() {
 
   // 保存优选时的测速结果，避免EpisodeSelector重复测速
   const [precomputedVideoInfo, setPrecomputedVideoInfo] = useState<
-    Map<string, { quality: string; loadSpeed: string; pingTime: number }>
+    Map<
+      string,
+      {
+        quality: string;
+        loadSpeed: string;
+        pingTime: number;
+        hasError?: boolean;
+      }
+    >
   >(new Map());
 
   // 折叠状态（仅在 lg 及以上屏幕有效）
@@ -212,9 +225,10 @@ function PlayPageClient() {
 
   // 播放源优选函数
   const preferBestSource = async (
-    sources: SearchResult[]
+    sources: SearchResult[],
+    targetEpisodeIndex = 0
   ): Promise<SearchResult> => {
-    if (sources.length === 1) return sources[0];
+    if (sources.length <= 1) return sources[0];
 
     // 固定并发数测速，避免源数量多时同时创建大量 hls 实例拖垮设备
     const MAX_CONCURRENT_TEST = 4;
@@ -226,15 +240,22 @@ function PlayPageClient() {
     const testOne = async (index: number) => {
       const source = sources[index];
       try {
-        // 检查是否有第一集的播放地址
+        // 检查是否有可用播放地址
         if (!source.episodes || source.episodes.length === 0) {
           console.warn(`播放源 ${source.source_name} 没有可用的播放地址`);
           return;
         }
 
-        const episodeUrl =
-          source.episodes.length > 1 ? source.episodes[1] : source.episodes[0];
-        const testResult = await getVideoResolutionFromM3u8(episodeUrl);
+        // 优先测速当前即将播放的集数，便于与正式起播复用连接与缓存
+        const safeEpIdx = Math.min(
+          Math.max(0, targetEpisodeIndex),
+          source.episodes.length - 1
+        );
+        const episodeUrl = source.episodes[safeEpIdx] || source.episodes[0];
+        const testResult = await getVideoResolutionFromM3u8(
+          episodeUrl,
+          PLAY_SEARCH_DEFAULTS.PREFER_TEST_TIMEOUT_MS
+        );
 
         allResults[index] = { source, testResult };
       } catch (error) {
@@ -254,8 +275,8 @@ function PlayPageClient() {
     );
     await Promise.all(workers);
 
-    // 等待所有测速完成，包含成功和失败的结果
-    // 保存所有测速结果到 precomputedVideoInfo，供 EpisodeSelector 使用（包含错误结果）
+    // 保存所有测速结果到 precomputedVideoInfo（包含失败结果），
+    // 防止 EpisodeSelector 挂载后立刻对已失败源触发二次测速抢占正片带宽
     const newVideoInfoMap = new Map<
       string,
       {
@@ -270,8 +291,14 @@ function PlayPageClient() {
       const sourceKey = `${source.source}-${source.id}`;
 
       if (result) {
-        // 成功的结果
         newVideoInfoMap.set(sourceKey, result.testResult);
+      } else {
+        newVideoInfoMap.set(sourceKey, {
+          quality: '错误',
+          loadSpeed: '未知',
+          pingTime: 0,
+          hasError: true,
+        });
       }
     });
 
@@ -652,62 +679,245 @@ function PlayPageClient() {
     updateVideoUrl(detail, currentEpisodeIndex);
   }, [detail, currentEpisodeIndex]);
 
-  // 进入页面时直接获取全部源信息
+  // 进入页面时获取播放源信息（已知源直连 /api/detail 起播；未知源走 SSE 流式早停）
   useEffect(() => {
+    let cancelled = false;
+    let activeEventSource: EventSource | null = null;
+    let activeGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    const abortController = new AbortController();
+
+    const cleanupStream = () => {
+      if (activeGraceTimer !== null) {
+        clearTimeout(activeGraceTimer);
+        activeGraceTimer = null;
+      }
+      if (activeEventSource) {
+        activeEventSource.close();
+        activeEventSource = null;
+      }
+    };
+
+    const getMatchCriteria = () => ({
+      title: videoTitleRef.current,
+      year: videoYearRef.current,
+      searchType,
+    });
+
     const fetchSourceDetail = async (
       source: string,
       id: string
-    ): Promise<SearchResult[]> => {
+    ): Promise<SearchResult | null> => {
       try {
         const detailResponse = await fetch(
-          `/api/detail?source=${source}&id=${id}`
+          `/api/detail?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}`,
+          { signal: abortController.signal }
         );
         if (!detailResponse.ok) {
           throw new Error('获取视频详情失败');
         }
         const detailData = (await detailResponse.json()) as SearchResult;
-        setAvailableSources([detailData]);
-        return [detailData];
+        if (!detailData || !detailData.episodes || detailData.episodes.length === 0) {
+          return null;
+        }
+        return detailData;
       } catch (err) {
-        console.error('获取视频详情失败:', err);
-        return [];
-      } finally {
-        setSourceSearchLoading(false);
+        if (!abortController.signal.aborted) {
+          console.error('获取视频详情失败:', err);
+        }
+        return null;
       }
     };
-    const fetchSourcesData = async (query: string): Promise<SearchResult[]> => {
-      // 根据搜索词获取全部源信息
+
+    const fetchSourcesFallback = async (
+      query: string
+    ): Promise<SearchResult[]> => {
       try {
+        const trimmedQuery = query.trim();
+        const exactTitleParam = (videoTitleRef.current || trimmedQuery).trim();
         const response = await fetch(
-          `/api/search?q=${encodeURIComponent(query.trim())}`
+          `/api/search?q=${encodeURIComponent(trimmedQuery)}&mode=play&exactTitle=${encodeURIComponent(exactTitleParam)}`,
+          { signal: abortController.signal }
         );
         if (!response.ok) {
           throw new Error('搜索失败');
         }
-        const data = await response.json();
-
-        // 处理搜索结果，根据规则过滤
-        const results = data.results.filter(
-          (result: SearchResult) =>
-            result.title.replaceAll(' ', '').toLowerCase() ===
-            videoTitleRef.current.replaceAll(' ', '').toLowerCase() &&
-            (videoYearRef.current
-              ? result.year.toLowerCase() === videoYearRef.current.toLowerCase()
-              : true) &&
-            (searchType
-              ? (searchType === 'tv' && result.episodes.length > 1) ||
-              (searchType === 'movie' && result.episodes.length === 1)
-              : true)
+        const data = (await response.json()) as { results?: SearchResult[] };
+        const results = filterMatchingPlaySources(
+          Array.isArray(data.results) ? data.results : [],
+          getMatchCriteria()
         );
-        setAvailableSources(results);
+        if (!cancelled) {
+          setAvailableSources((prev) => mergeUniqueSources(prev, results));
+        }
         return results;
       } catch (err) {
-        setSourceSearchError(err instanceof Error ? err.message : '搜索失败');
-        setAvailableSources([]);
+        if (!cancelled && !abortController.signal.aborted) {
+          setSourceSearchError(err instanceof Error ? err.message : '搜索失败');
+        }
         return [];
       } finally {
-        setSourceSearchLoading(false);
+        if (!cancelled) {
+          setSourceSearchLoading(false);
+        }
       }
+    };
+
+    // 使用 SSE 流式接收播放源：满足早停条件后立即返回用于起播，剩余源在后台持续追加到换源列表
+    const startStreamingSourcesSearch = (
+      query: string,
+      options: {
+        earlyStart: boolean;
+        targetCount: number;
+        graceMs: number;
+      }
+    ): Promise<SearchResult[]> => {
+      const trimmedQuery = query.trim();
+      if (!trimmedQuery) {
+        setSourceSearchLoading(false);
+        return Promise.resolve([]);
+      }
+
+      if (typeof EventSource === 'undefined') {
+        setSourceSearchLoading(true);
+        setSourceSearchError(null);
+        return fetchSourcesFallback(trimmedQuery);
+      }
+
+      cleanupStream();
+      setSourceSearchLoading(true);
+      setSourceSearchError(null);
+
+      const exactTitleParam = (videoTitleRef.current || trimmedQuery).trim();
+      const streamUrl = `/api/search/ws?q=${encodeURIComponent(trimmedQuery)}&mode=play&exactTitle=${encodeURIComponent(exactTitleParam)}`;
+
+      return new Promise<SearchResult[]>((resolve) => {
+        let matchedSources: SearchResult[] = [];
+        let settled = false;
+
+        const settle = (results: SearchResult[]) => {
+          if (settled) return;
+          settled = true;
+          if (activeGraceTimer !== null) {
+            clearTimeout(activeGraceTimer);
+            activeGraceTimer = null;
+          }
+          resolve(results);
+        };
+
+        const es = new EventSource(streamUrl);
+        activeEventSource = es;
+
+        es.onmessage = (event) => {
+          if (cancelled) {
+            cleanupStream();
+            settle(matchedSources);
+            return;
+          }
+
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'source_result' && Array.isArray(data.results)) {
+              const incomingMatches = filterMatchingPlaySources(
+                data.results,
+                getMatchCriteria()
+              );
+              if (incomingMatches.length > 0) {
+                matchedSources = mergeUniqueSources(
+                  matchedSources,
+                  incomingMatches
+                );
+                setAvailableSources((prev) =>
+                  mergeUniqueSources(prev, incomingMatches)
+                );
+
+                if (options.earlyStart && !settled) {
+                  if (matchedSources.length >= options.targetCount) {
+                    settle([...matchedSources]);
+                  } else if (activeGraceTimer === null) {
+                    activeGraceTimer = setTimeout(() => {
+                      activeGraceTimer = null;
+                      settle([...matchedSources]);
+                    }, options.graceMs);
+                  }
+                }
+              }
+            } else if (data.type === 'complete') {
+              cleanupStream();
+              setSourceSearchLoading(false);
+              settle([...matchedSources]);
+            }
+          } catch (err) {
+            console.warn('解析流式搜索消息失败:', err);
+          }
+        };
+
+        es.onerror = () => {
+          cleanupStream();
+          if (cancelled) {
+            settle(matchedSources);
+            return;
+          }
+
+          if (!settled) {
+            if (matchedSources.length > 0) {
+              setSourceSearchLoading(false);
+              settle([...matchedSources]);
+            } else {
+              // 流式连接失败且尚无结果时，平滑降级到 /api/search?mode=play
+              fetchSourcesFallback(trimmedQuery).then(settle);
+            }
+          } else {
+            // 主流程已进入播放，后台补全流断开时静默收尾即可
+            setSourceSearchLoading(false);
+          }
+        };
+      });
+    };
+
+    const applyDetailAndStartPlay = (detailData: SearchResult) => {
+      if (cancelled) return;
+
+      const resolvedTitle = detailData.title || videoTitleRef.current;
+      const resolvedYear = detailData.year || videoYearRef.current;
+      const currentIdx = currentEpisodeIndexRef.current;
+      const nextEpIndex =
+        currentIdx >= detailData.episodes.length ? 0 : currentIdx;
+
+      // 同步刷新 refs，保证紧接着启动的后台流式搜索能拿到最新标题和年份
+      currentSourceRef.current = detailData.source;
+      currentIdRef.current = detailData.id;
+      videoTitleRef.current = resolvedTitle;
+      videoYearRef.current = resolvedYear;
+      detailRef.current = detailData;
+      currentEpisodeIndexRef.current = nextEpIndex;
+
+      setNeedPrefer(false);
+      setCurrentSource(detailData.source);
+      setCurrentId(detailData.id);
+      setVideoYear(resolvedYear);
+      setVideoTitle(resolvedTitle);
+      setVideoCover(detailData.poster);
+      setVideoDoubanId(detailData.douban_id || 0);
+      setDetail(detailData);
+      setAvailableSources((prev) => mergeUniqueSources(prev, [detailData]));
+      if (nextEpIndex !== currentIdx) {
+        setCurrentEpisodeIndex(nextEpIndex);
+      }
+      setVideoUrl(detailData.episodes[nextEpIndex] || '');
+
+      // 规范 URL 参数
+      const newUrl = new URL(window.location.href);
+      newUrl.searchParams.set('source', detailData.source);
+      newUrl.searchParams.set('id', detailData.id);
+      newUrl.searchParams.set('year', resolvedYear);
+      newUrl.searchParams.set('title', resolvedTitle);
+      newUrl.searchParams.delete('prefer');
+      window.history.replaceState({}, '', newUrl.toString());
+
+      // 立即挂载播放器开始拉流，不再人为硬编码等待 1000ms
+      setLoadingStage('ready');
+      setLoadingMessage('✨ 准备就绪，即将开始播放...');
+      setLoading(false);
     };
 
     const initAll = async () => {
@@ -717,23 +927,55 @@ function PlayPageClient() {
         return;
       }
       setLoading(true);
-      setLoadingStage(currentSource && currentId ? 'fetching' : 'searching');
-      setLoadingMessage(
-        currentSource && currentId
-          ? '🎬 正在获取视频详情...'
-          : '🔍 正在搜索播放源...'
-      );
 
-      let sourcesInfo = await fetchSourcesData(searchTitle || videoTitle);
-      if (
-        currentSource &&
-        currentId &&
-        !sourcesInfo.some(
-          (source) => source.source === currentSource && source.id === currentId
-        )
-      ) {
-        sourcesInfo = await fetchSourceDetail(currentSource, currentId);
+      // 快车道：已知 source 与 id 且无需优选时，直接拉取单源详情立刻起播，全源搜索放后台异步补全
+      if (currentSource && currentId && !needPreferRef.current) {
+        setLoadingStage('fetching');
+        setLoadingMessage('🎬 正在获取视频详情...');
+
+        const directDetail = await fetchSourceDetail(currentSource, currentId);
+        if (cancelled) return;
+
+        if (directDetail) {
+          applyDetailAndStartPlay(directDetail);
+
+          const bgQuery = (
+            searchTitle ||
+            directDetail.title ||
+            videoTitleRef.current
+          ).trim();
+          if (bgQuery) {
+            void startStreamingSourcesSearch(bgQuery, {
+              earlyStart: false,
+              targetCount: 1,
+              graceMs: 0,
+            });
+          } else {
+            setSourceSearchLoading(false);
+          }
+          return;
+        }
       }
+
+      // 未知源（首页豆瓣/Bangumi 卡片）或聚合优选：通过 SSE 流式早停快速起播
+      setLoadingStage('searching');
+      setLoadingMessage('🔍 正在搜索播放源...');
+
+      const query = (searchTitle || videoTitle).trim();
+      const targetCount = optimizationEnabled
+        ? PLAY_SEARCH_DEFAULTS.EARLY_START_TARGET_SOURCES
+        : 1;
+      const graceMs = optimizationEnabled
+        ? PLAY_SEARCH_DEFAULTS.EARLY_START_GRACE_MS
+        : 0;
+
+      const sourcesInfo = await startStreamingSourcesSearch(query, {
+        earlyStart: true,
+        targetCount,
+        graceMs,
+      });
+      if (cancelled) return;
+
       if (sourcesInfo.length === 0) {
         setError('未找到匹配结果');
         setLoading(false);
@@ -741,64 +983,34 @@ function PlayPageClient() {
       }
 
       let detailData: SearchResult = sourcesInfo[0];
-      // 指定源和id且无需优选
       if (currentSource && currentId && !needPreferRef.current) {
         const target = sourcesInfo.find(
           (source) => source.source === currentSource && source.id === currentId
         );
         if (target) {
           detailData = target;
-        } else {
-          setError('未找到匹配结果');
-          setLoading(false);
-          return;
         }
-      }
-
-      // 未指定源和 id 或需要优选，且开启优选开关
-      if (
-        (!currentSource || !currentId || needPreferRef.current) &&
-        optimizationEnabled
-      ) {
+      } else if (optimizationEnabled && sourcesInfo.length > 1) {
         setLoadingStage('preferring');
         setLoadingMessage('⚡ 正在优选最佳播放源...');
-
-        detailData = await preferBestSource(sourcesInfo);
+        detailData = await preferBestSource(
+          sourcesInfo,
+          currentEpisodeIndexRef.current
+        );
+        if (cancelled) return;
       }
 
       console.log(detailData.source, detailData.id);
-
-      setNeedPrefer(false);
-      setCurrentSource(detailData.source);
-      setCurrentId(detailData.id);
-      setVideoYear(detailData.year);
-      setVideoTitle(detailData.title || videoTitleRef.current);
-      setVideoCover(detailData.poster);
-      setVideoDoubanId(detailData.douban_id || 0);
-      setDetail(detailData);
-      if (currentEpisodeIndex >= detailData.episodes.length) {
-        setCurrentEpisodeIndex(0);
-      }
-
-      // 规范URL参数
-      const newUrl = new URL(window.location.href);
-      newUrl.searchParams.set('source', detailData.source);
-      newUrl.searchParams.set('id', detailData.id);
-      newUrl.searchParams.set('year', detailData.year);
-      newUrl.searchParams.set('title', detailData.title);
-      newUrl.searchParams.delete('prefer');
-      window.history.replaceState({}, '', newUrl.toString());
-
-      setLoadingStage('ready');
-      setLoadingMessage('✨ 准备就绪，即将开始播放...');
-
-      // 短暂延迟让用户看到完成状态
-      setTimeout(() => {
-        setLoading(false);
-      }, 1000);
+      applyDetailAndStartPlay(detailData);
     };
 
     initAll();
+
+    return () => {
+      cancelled = true;
+      abortController.abort();
+      cleanupStream();
+    };
   }, []);
 
   // 播放记录处理
@@ -1563,6 +1775,11 @@ function PlayPageClient() {
         setIsVideoLoading(false);
       });
 
+      // 兜底：部分浏览器在 playing 时才视为可播放
+      artPlayerRef.current.on('video:playing', () => {
+        setIsVideoLoading(false);
+      });
+
       // 监听视频时间更新事件，实现跳过片头片尾
       artPlayerRef.current.on('video:timeupdate', () => {
         if (!skipConfigRef.current.enable) return;
@@ -1962,6 +2179,7 @@ function PlayPageClient() {
                 sourceSearchLoading={sourceSearchLoading}
                 sourceSearchError={sourceSearchError}
                 precomputedVideoInfo={precomputedVideoInfo}
+                isVideoLoading={isVideoLoading}
               />
             </div>
           </div>

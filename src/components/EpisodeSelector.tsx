@@ -42,6 +42,8 @@ interface EpisodeSelectorProps {
   sourceSearchError?: string | null;
   /** 预计算的测速结果，避免重复测速 */
   precomputedVideoInfo?: Map<string, VideoInfo>;
+  /** 主播放器是否正在初次加载/换源加载，加载完成前暂停后台换源测速以免抢占带宽 */
+  isVideoLoading?: boolean;
 }
 
 /**
@@ -61,6 +63,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
   sourceSearchLoading = false,
   sourceSearchError = null,
   precomputedVideoInfo,
+  isVideoLoading = false,
 }) => {
   const router = useRouter();
   const pageCount = Math.ceil(totalEpisodes / episodesPerPage);
@@ -116,18 +119,22 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
       return;
     }
 
-    // 获取第一集的URL
+    // 获取当前集（默认第 1 集）的 URL，便于与起播复用连接
     if (!source.episodes || source.episodes.length === 0) {
       return;
     }
-    const episodeUrl =
-      source.episodes.length > 1 ? source.episodes[1] : source.episodes[0];
+    const targetIndex = Math.min(
+      Math.max(0, value - 1),
+      source.episodes.length - 1
+    );
+    const episodeUrl = source.episodes[targetIndex] || source.episodes[0];
 
-    // 标记为已尝试
+    // 标记为已尝试（同步更新 ref，避免并发重复测速）
+    attemptedSourcesRef.current.add(sourceKey);
     setAttemptedSources((prev) => new Set(prev).add(sourceKey));
 
     try {
-      const info = await getVideoResolutionFromM3u8(episodeUrl);
+      const info = await getVideoResolutionFromM3u8(episodeUrl, 3000);
       setVideoInfoMap((prev) => new Map(prev).set(sourceKey, info));
     } catch (error) {
       // 失败时保存错误状态
@@ -140,35 +147,30 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
         })
       );
     }
-  }, []);
+  }, [value]);
 
-  // 当有预计算结果时，先合并到videoInfoMap中
+  // 当有预计算结果时，先合并到videoInfoMap中（含失败源，避免挂载后立刻二次重测）
   useEffect(() => {
     if (precomputedVideoInfo && precomputedVideoInfo.size > 0) {
-      // 原子性地更新两个状态，避免时序问题
       setVideoInfoMap((prev) => {
         const newMap = new Map(prev);
-        precomputedVideoInfo.forEach((value, key) => {
-          newMap.set(key, value);
+        precomputedVideoInfo.forEach((info, key) => {
+          newMap.set(key, info);
         });
         return newMap;
       });
 
       setAttemptedSources((prev) => {
         const newSet = new Set(prev);
-        precomputedVideoInfo.forEach((info, key) => {
-          if (!info.hasError) {
-            newSet.add(key);
-          }
+        precomputedVideoInfo.forEach((_info, key) => {
+          newSet.add(key);
         });
         return newSet;
       });
 
-      // 同步更新 ref，确保 getVideoInfo 能立即看到更新
-      precomputedVideoInfo.forEach((info, key) => {
-        if (!info.hasError) {
-          attemptedSourcesRef.current.add(key);
-        }
+      // 同步更新 ref，确保 getVideoInfo 能立即看到更新（含测速失败/超时的源）
+      precomputedVideoInfo.forEach((_info, key) => {
+        attemptedSourcesRef.current.add(key);
       });
     }
   }, [precomputedVideoInfo]);
@@ -188,15 +190,19 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     return true;
   });
 
-  // 当切换到换源tab并且有源数据时，异步获取视频信息 - 移除 attemptedSources 依赖避免循环触发
+  // 当切换到换源tab、主播放器已完成起播并且有源数据时，低并发异步补测尚未测速的源
   useEffect(() => {
+    let cancelled = false;
+
     const fetchVideoInfosInBatches = async () => {
       if (
         !optimizationEnabled || // 若关闭测速则直接退出
+        isVideoLoading || // 主视频尚未 canplay，禁止后台测速抢占带宽
         activeTab !== 'sources' ||
         availableSources.length === 0
-      )
+      ) {
         return;
+      }
 
       // 筛选出尚未测速的播放源
       const pendingSources = availableSources.filter((source) => {
@@ -206,17 +212,39 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
 
       if (pendingSources.length === 0) return;
 
-      const batchSize = Math.ceil(pendingSources.length / 2);
+      // 固定低并发（2），避免后台补测挤占正在播放的视频流带宽
+      const MAX_CONCURRENT_BACKGROUND_PROBE = 2;
+      let cursor = 0;
+      const workers = Array.from(
+        {
+          length: Math.min(
+            MAX_CONCURRENT_BACKGROUND_PROBE,
+            pendingSources.length
+          ),
+        },
+        async () => {
+          while (!cancelled && cursor < pendingSources.length) {
+            const current = cursor++;
+            await getVideoInfo(pendingSources[current]);
+          }
+        }
+      );
 
-      for (let start = 0; start < pendingSources.length; start += batchSize) {
-        const batch = pendingSources.slice(start, start + batchSize);
-        await Promise.all(batch.map(getVideoInfo));
-      }
+      await Promise.all(workers);
     };
 
     fetchVideoInfosInBatches();
-    // 依赖项保持与之前一致
-  }, [activeTab, availableSources, getVideoInfo, optimizationEnabled]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeTab,
+    availableSources,
+    getVideoInfo,
+    isVideoLoading,
+    optimizationEnabled,
+  ]);
 
   // 升序分页标签
   const categoriesAsc = useMemo(() => {
@@ -518,7 +546,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
             !sourceSearchError &&
             availableSources.length > 0 && (
               <div className='flex-1 overflow-y-auto space-y-2 pb-20'>
-                {availableSources
+                {[...availableSources]
                   .sort((a, b) => {
                     const aIsCurrent =
                       a.source?.toString() === currentSource?.toString() &&

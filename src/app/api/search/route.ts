@@ -6,7 +6,12 @@ import { getAuthInfoFromCookie } from '@/lib/auth';
 import { runWithConcurrency } from '@/lib/concurrency';
 import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
-import { yellowWords } from '@/lib/yellow';
+import {
+  createLinkedAbortController,
+  PLAY_SEARCH_DEFAULTS,
+  selectSearchSites,
+} from '@/lib/play-search';
+import { isYellowType } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
 
@@ -18,6 +23,9 @@ export async function GET(request: NextRequest) {
 
   const { searchParams } = new URL(request.url);
   const query = searchParams.get('q');
+  const mode = searchParams.get('mode');
+  const exactTitle = searchParams.get('exactTitle') || undefined;
+  const isPlayMode = mode === 'play';
 
   if (!query) {
     const cacheTime = await getCacheTime();
@@ -35,31 +43,50 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const apiSites = await getAvailableApiSites(authInfo.username);
+  const disableYellowFilter = Boolean(config.SiteConfig.DisableYellowFilter);
+  const allApiSites = await getAvailableApiSites(authInfo.username);
+  const apiSites = selectSearchSites(allApiSites, disableYellowFilter);
+
+  const maxPages = isPlayMode ? PLAY_SEARCH_DEFAULTS.MAX_PAGES : undefined;
+  const pageTimeoutMs = isPlayMode
+    ? PLAY_SEARCH_DEFAULTS.PAGE_TIMEOUT_MS
+    : 8000;
+  const sourceTimeoutMs = isPlayMode
+    ? PLAY_SEARCH_DEFAULTS.SOURCE_TIMEOUT_MS
+    : PLAY_SEARCH_DEFAULTS.DEFAULT_SOURCE_TIMEOUT_MS;
+  const searchExactTitle = exactTitle || (isPlayMode ? query : undefined);
 
   // 使用受控并发池避免在 Workers 中触发同时出站连接上限（6）
   const searchTasks = apiSites.map((site) => async () => {
+    if (request.signal.aborted) return [];
+    const linked = createLinkedAbortController(request.signal, sourceTimeoutMs);
     try {
-      return await Promise.race([
-        searchFromApi(site, query),
-        new Promise<any[]>((_, reject) =>
-          setTimeout(() => reject(new Error(`${site.name} timeout`)), 20000)
-        ),
-      ]);
+      const results = await searchFromApi(site, query, {
+        maxPages,
+        exactTitle: searchExactTitle,
+        pageTimeoutMs,
+        signal: linked.signal,
+      });
+      if (linked.didTimeout()) {
+        console.warn(`搜索超时 ${site.name}`);
+        return [];
+      }
+      return results;
     } catch (err: any) {
       console.warn(`搜索失败 ${site.name}:`, err?.message || err);
       return [];
+    } finally {
+      linked.cleanup();
     }
   });
 
   try {
     const successResults = await runWithConcurrency(searchTasks, 4);
     let flattenedResults = successResults.flat();
-    if (!config.SiteConfig.DisableYellowFilter) {
-      flattenedResults = flattenedResults.filter((result) => {
-        const typeName = result.type_name || '';
-        return !yellowWords.some((word: string) => typeName.includes(word));
-      });
+    if (!disableYellowFilter) {
+      flattenedResults = flattenedResults.filter(
+        (result) => !isYellowType(result.type_name)
+      );
     }
     const cacheTime = await getCacheTime();
 

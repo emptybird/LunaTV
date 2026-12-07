@@ -32,7 +32,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: '无效的API来源' }, { status: 400 });
     }
 
-    const result = await getDetailFromApi(apiSite, id);
+    const result = await getDetailFromApi(apiSite, id, {
+      signal: request.signal,
+    });
     const cacheTime = await getCacheTime();
 
     return NextResponse.json(result, {

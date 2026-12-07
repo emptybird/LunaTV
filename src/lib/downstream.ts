@@ -1,6 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { API_CONFIG, ApiSite, getConfig } from '@/lib/config';
+import {
+  createLinkedAbortController,
+  getApiQuerySeparator,
+  hasExactTitleMatch,
+} from '@/lib/play-search';
 import { getCachedSearchPage, setCachedSearchPage } from '@/lib/search-cache';
 import { SearchResult } from '@/lib/types';
 import { cleanHtmlTags } from '@/lib/utils';
@@ -55,7 +60,7 @@ export function buildVodApiUrl(
   if (!queryString) {
     return baseApi;
   }
-  const separator = baseApi.includes('?') ? '&' : '?';
+  const separator = getApiQuerySeparator(baseApi);
   return `${baseApi}${separator}${queryString}`;
 }
 
@@ -181,8 +186,13 @@ async function searchWithCache(
   query: string,
   page: number,
   url: string,
-  timeoutMs = 8000
+  timeoutMs = 8000,
+  signal?: AbortSignal
 ): Promise<{ results: SearchResult[]; pageCount?: number }> {
+  if (signal?.aborted) {
+    return { results: [] };
+  }
+
   // 先查缓存
   const cached = getCachedSearchPage(apiSite.key, query, page);
   if (cached) {
@@ -193,17 +203,14 @@ async function searchWithCache(
     }
   }
 
-  // 缓存未命中，发起网络请求
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  // 缓存未命中，发起网络请求（将超时与外部取消信号真正联动到 fetch）
+  const linked = createLinkedAbortController(signal, timeoutMs);
 
   try {
     const response = await fetch(url, {
       headers: API_CONFIG.search.headers,
-      signal: controller.signal,
+      signal: linked.signal,
     });
-
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       if (response.status === 403) {
@@ -238,16 +245,17 @@ async function searchWithCache(
     setCachedSearchPage(apiSite.key, query, page, 'ok', results, pageCount);
     return { results, pageCount };
   } catch (error: any) {
-    clearTimeout(timeoutId);
-    // 识别被 AbortController 中止（超时）
+    // 仅当由本页超时触发中止时写入 timeout 缓存，避免客户端断开误伤健康源
     const aborted =
       error?.name === 'AbortError' ||
       error?.code === 20 ||
       error?.message?.includes('aborted');
-    if (aborted) {
+    if (aborted && linked.didTimeout()) {
       setCachedSearchPage(apiSite.key, query, page, 'timeout', []);
     }
     return { results: [] };
+  } finally {
+    linked.cleanup();
   }
 }
 
@@ -348,34 +356,79 @@ export async function browseFromApi(
   }
 }
 
+export interface SearchFromApiOptions {
+  maxPages?: number;
+  exactTitle?: string;
+  pageTimeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface DetailFromApiOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
 export async function searchFromApi(
   apiSite: ApiSite,
-  query: string
+  query: string,
+  options: SearchFromApiOptions = {}
 ): Promise<SearchResult[]> {
   try {
+    const { maxPages, exactTitle, pageTimeoutMs = 8000, signal } = options;
+    if (signal?.aborted) {
+      return [];
+    }
+
     const apiBaseUrl = apiSite.api;
-    const apiUrl =
-      apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query);
+    const separator = getApiQuerySeparator(apiBaseUrl);
+    const searchPath = API_CONFIG.search.path.replace(/^\?/, separator);
+    const apiUrl = apiBaseUrl + searchPath + encodeURIComponent(query);
 
     // 使用新的缓存搜索函数处理第一页
-    const firstPageResult = await searchWithCache(apiSite, query, 1, apiUrl, 8000);
-    const results = firstPageResult.results;
+    const firstPageResult = await searchWithCache(
+      apiSite,
+      query,
+      1,
+      apiUrl,
+      pageTimeoutMs,
+      signal
+    );
+    const results = [...firstPageResult.results];
     const pageCountFromFirst = firstPageResult.pageCount;
 
-    const config = await getConfig();
-    const MAX_SEARCH_PAGES: number = config.SiteConfig.SearchDownstreamMaxPage;
+    if (signal?.aborted) {
+      return results;
+    }
+
+    // 精准标题模式：第 1 页已命中目标片名则立即早停，不再翻页
+    if (exactTitle && hasExactTitleMatch(results, exactTitle)) {
+      return results;
+    }
+
+    const maxSearchPages =
+      maxPages !== undefined
+        ? Math.max(1, Math.floor(maxPages))
+        : (await getConfig()).SiteConfig.SearchDownstreamMaxPage;
+
+    if (maxSearchPages <= 1) {
+      return results;
+    }
 
     // 获取总页数
     const pageCount = pageCountFromFirst || 1;
     // 确定需要获取的额外页数
-    const pagesToFetch = Math.min(pageCount - 1, MAX_SEARCH_PAGES - 1);
+    const pagesToFetch = Math.min(pageCount - 1, maxSearchPages - 1);
 
     // 如果有额外页数，顺序拉取该源后续分页（外层已按多源并发池执行，避免超过 Workers 6 并发连接上限）
     if (pagesToFetch > 0) {
+      const pagePath = API_CONFIG.search.pagePath.replace(/^\?/, separator);
       for (let page = 2; page <= pagesToFetch + 1; page++) {
+        if (signal?.aborted) {
+          break;
+        }
         const pageUrl =
           apiBaseUrl +
-          API_CONFIG.search.pagePath
+          pagePath
             .replace('{query}', encodeURIComponent(query))
             .replace('{page}', page.toString());
 
@@ -384,10 +437,14 @@ export async function searchFromApi(
           query,
           page,
           pageUrl,
-          8000
+          pageTimeoutMs,
+          signal
         );
         if (pageResult.results.length > 0) {
           results.push(...pageResult.results);
+          if (exactTitle && hasExactTitleMatch(pageResult.results, exactTitle)) {
+            break;
+          }
         }
       }
     }
@@ -401,92 +458,151 @@ export async function searchFromApi(
 // 匹配 m3u8 链接的正则
 const M3U8_PATTERN = /(https?:\/\/[^"'\s]+?\.m3u8)/g;
 
+async function getDetailFromJsonApi(
+  apiSite: ApiSite,
+  id: string,
+  options: DetailFromApiOptions = {}
+): Promise<SearchResult> {
+  const { timeoutMs = 5000, signal } = options;
+  const detailUrl = buildVodApiUrl(apiSite.api, { ac: 'videolist', ids: id });
+  const linked = createLinkedAbortController(signal, timeoutMs);
+
+  try {
+    const response = await fetch(detailUrl, {
+      headers: API_CONFIG.detail.headers,
+      signal: linked.signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`详情请求失败: ${response.status}`);
+    }
+
+    const data = (await response.json()) as ApiVodResponse;
+
+    if (
+      !data ||
+      !data.list ||
+      !Array.isArray(data.list) ||
+      data.list.length === 0
+    ) {
+      throw new Error('获取到的详情内容无效');
+    }
+
+    const videoDetail = data.list[0];
+    let { episodes, titles } = extractEpisodesFromVodPlayUrl(
+      videoDetail.vod_play_url
+    );
+
+    // 如果播放源为空，则尝试从内容中解析 m3u8
+    if (episodes.length === 0 && videoDetail.vod_content) {
+      const matches = videoDetail.vod_content.match(M3U8_PATTERN) || [];
+      episodes = matches.map((link: string) => link.replace(/^\$/, ''));
+      titles = episodes.map((_, idx) => String(idx + 1));
+    }
+
+    return {
+      id: id.toString(),
+      title: (videoDetail.vod_name || '').trim().replace(/\s+/g, ' '),
+      poster: videoDetail.vod_pic || '',
+      episodes,
+      episodes_titles: titles,
+      source: apiSite.key,
+      source_name: apiSite.name,
+      class: videoDetail.vod_class,
+      year: videoDetail.vod_year
+        ? String(videoDetail.vod_year).match(/\d{4}/)?.[0] || ''
+        : 'unknown',
+      desc: cleanHtmlTags(videoDetail.vod_content || ''),
+      type_name: videoDetail.type_name,
+      douban_id: videoDetail.vod_douban_id,
+    };
+  } finally {
+    linked.cleanup();
+  }
+}
+
 export async function getDetailFromApi(
   apiSite: ApiSite,
-  id: string
+  id: string,
+  options: DetailFromApiOptions = {}
 ): Promise<SearchResult> {
+  const { timeoutMs = 5000, signal } = options;
+
+  if (!apiSite.api && apiSite.detail) {
+    return handleSpecialSourceDetail(id, apiSite, {
+      timeoutMs: Math.max(timeoutMs, 6000),
+      signal,
+    });
+  }
+
+  let jsonFallbackResult: SearchResult | null = null;
+  let jsonError: unknown = null;
+
+  // 优先走标准苹果 CMS JSON 接口（快速且保留完整剧集标题与元信息）
+  if (apiSite.api) {
+    try {
+      const detail = await getDetailFromJsonApi(apiSite, id, {
+        timeoutMs,
+        signal,
+      });
+      if (detail.episodes.length > 0 || !apiSite.detail) {
+        return detail;
+      }
+      jsonFallbackResult = detail;
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      jsonError = error;
+    }
+  }
+
+  // JSON 接口失败或未解析出 m3u8 且源站配置了 detail 页面时，回退到 HTML 抓取
   if (apiSite.detail) {
-    return handleSpecialSourceDetail(id, apiSite);
+    try {
+      const specialDetail = await handleSpecialSourceDetail(id, apiSite, {
+        timeoutMs: Math.max(timeoutMs, 6000),
+        signal,
+      });
+      if (specialDetail.episodes.length > 0 || !jsonFallbackResult) {
+        return specialDetail;
+      }
+      return jsonFallbackResult;
+    } catch (specialError) {
+      if (jsonFallbackResult) {
+        return jsonFallbackResult;
+      }
+      throw specialError;
+    }
   }
 
-  const detailUrl = buildVodApiUrl(apiSite.api, { ac: 'videolist', ids: id });
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-  const response = await fetch(detailUrl, {
-    headers: API_CONFIG.detail.headers,
-    signal: controller.signal,
-  });
-
-  clearTimeout(timeoutId);
-
-  if (!response.ok) {
-    throw new Error(`详情请求失败: ${response.status}`);
-  }
-
-  const data = (await response.json()) as ApiVodResponse;
-
-  if (
-    !data ||
-    !data.list ||
-    !Array.isArray(data.list) ||
-    data.list.length === 0
-  ) {
-    throw new Error('获取到的详情内容无效');
-  }
-
-  const videoDetail = data.list[0];
-  let { episodes, titles } = extractEpisodesFromVodPlayUrl(
-    videoDetail.vod_play_url
-  );
-
-  // 如果播放源为空，则尝试从内容中解析 m3u8
-  if (episodes.length === 0 && videoDetail.vod_content) {
-    const matches = videoDetail.vod_content.match(M3U8_PATTERN) || [];
-    episodes = matches.map((link: string) => link.replace(/^\$/, ''));
-    titles = episodes.map((_, idx) => String(idx + 1));
-  }
-
-  return {
-    id: id.toString(),
-    title: videoDetail.vod_name,
-    poster: videoDetail.vod_pic || '',
-    episodes,
-    episodes_titles: titles,
-    source: apiSite.key,
-    source_name: apiSite.name,
-    class: videoDetail.vod_class,
-    year: videoDetail.vod_year
-      ? videoDetail.vod_year.match(/\d{4}/)?.[0] || ''
-      : 'unknown',
-    desc: cleanHtmlTags(videoDetail.vod_content || ''),
-    type_name: videoDetail.type_name,
-    douban_id: videoDetail.vod_douban_id,
-  };
+  throw jsonError instanceof Error ? jsonError : new Error('获取视频详情失败');
 }
 
 async function handleSpecialSourceDetail(
   id: string,
-  apiSite: ApiSite
+  apiSite: ApiSite,
+  options: DetailFromApiOptions = {}
 ): Promise<SearchResult> {
+  const { timeoutMs = 6000, signal } = options;
   const detailUrl = `${apiSite.detail}/index.php/vod/detail/id/${id}.html`;
+  const linked = createLinkedAbortController(signal, timeoutMs);
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  let html: string;
+  try {
+    const response = await fetch(detailUrl, {
+      headers: API_CONFIG.detail.headers,
+      signal: linked.signal,
+    });
 
-  const response = await fetch(detailUrl, {
-    headers: API_CONFIG.detail.headers,
-    signal: controller.signal,
-  });
+    if (!response.ok) {
+      throw new Error(`详情页请求失败: ${response.status}`);
+    }
 
-  clearTimeout(timeoutId);
-
-  if (!response.ok) {
-    throw new Error(`详情页请求失败: ${response.status}`);
+    html = await response.text();
+  } finally {
+    linked.cleanup();
   }
-
-  const html = await response.text();
   let matches: string[] = [];
 
   if (apiSite.key === 'ffzy') {
