@@ -5,10 +5,10 @@ import { getCachedSearchPage, setCachedSearchPage } from '@/lib/search-cache';
 import { SearchResult } from '@/lib/types';
 import { cleanHtmlTags } from '@/lib/utils';
 
-interface ApiSearchItem {
-  vod_id: string;
+export interface ApiSearchItem {
+  vod_id: string | number;
   vod_name: string;
-  vod_pic: string;
+  vod_pic?: string;
   vod_remarks?: string;
   vod_play_url?: string;
   vod_class?: string;
@@ -16,6 +16,161 @@ interface ApiSearchItem {
   vod_content?: string;
   vod_douban_id?: number;
   type_name?: string;
+  type_id?: string | number;
+}
+
+export interface SourceCategory {
+  id: string;
+  name: string;
+  pid?: string;
+}
+
+export interface SourceBrowseResult {
+  items: SearchResult[];
+  page: number;
+  pageCount: number;
+  total: number;
+  categories: SourceCategory[];
+}
+
+interface ApiVodResponse {
+  list?: ApiSearchItem[];
+  class?: unknown;
+  page?: string | number;
+  pagecount?: string | number;
+  total?: string | number;
+}
+
+export function buildVodApiUrl(
+  baseApi: string,
+  params: Record<string, string | number | undefined>
+): string {
+  const searchParams = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') {
+      searchParams.set(key, String(value));
+    }
+  });
+  const queryString = searchParams.toString();
+  if (!queryString) {
+    return baseApi;
+  }
+  const separator = baseApi.includes('?') ? '&' : '?';
+  return `${baseApi}${separator}${queryString}`;
+}
+
+function isM3u8PlayUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  const withoutQuery = trimmed.split(/[?#]/)[0];
+  return withoutQuery.toLowerCase().endsWith('.m3u8');
+}
+
+export function extractEpisodesFromVodPlayUrl(vodPlayUrl?: string): {
+  episodes: string[];
+  titles: string[];
+} {
+  let episodes: string[] = [];
+  let titles: string[] = [];
+
+  if (!vodPlayUrl) {
+    return { episodes, titles };
+  }
+
+  // 先用 $$$ 分割不同播放组
+  const vodPlayUrlArray = vodPlayUrl.split('$$$');
+  vodPlayUrlArray.forEach((groupUrl: string) => {
+    const matchEpisodes: string[] = [];
+    const matchTitles: string[] = [];
+    const titleUrlArray = groupUrl.split('#');
+    titleUrlArray.forEach((titleUrl: string) => {
+      const trimmedEntry = titleUrl.trim();
+      if (!trimmedEntry) return;
+      const dollarIdx = trimmedEntry.indexOf('$');
+      if (dollarIdx >= 0) {
+        const title = trimmedEntry.slice(0, dollarIdx).trim();
+        const url = trimmedEntry.slice(dollarIdx + 1).trim();
+        if (isM3u8PlayUrl(url)) {
+          matchTitles.push(title || String(matchEpisodes.length + 1));
+          matchEpisodes.push(url);
+        }
+      } else if (
+        /^https?:\/\//i.test(trimmedEntry) &&
+        isM3u8PlayUrl(trimmedEntry)
+      ) {
+        matchTitles.push(String(matchEpisodes.length + 1));
+        matchEpisodes.push(trimmedEntry);
+      }
+    });
+    if (matchEpisodes.length > episodes.length) {
+      episodes = matchEpisodes;
+      titles = matchTitles;
+    }
+  });
+
+  return { episodes, titles };
+}
+
+export function parseApiVodItem(
+  item: ApiSearchItem,
+  apiSite: ApiSite
+): SearchResult {
+  const { episodes, titles } = extractEpisodesFromVodPlayUrl(item.vod_play_url);
+
+  return {
+    id: String(item.vod_id ?? ''),
+    title: (item.vod_name || '').trim().replace(/\s+/g, ' '),
+    poster: item.vod_pic || '',
+    episodes,
+    episodes_titles: titles,
+    source: apiSite.key,
+    source_name: apiSite.name,
+    class: item.vod_class,
+    year: item.vod_year
+      ? String(item.vod_year).match(/\d{4}/)?.[0] || ''
+      : 'unknown',
+    desc: cleanHtmlTags(item.vod_content || ''),
+    type_name: item.type_name,
+    douban_id: item.vod_douban_id,
+  };
+}
+
+export function parseSourceCategories(rawClasses: unknown): SourceCategory[] {
+  if (!Array.isArray(rawClasses)) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const categories: SourceCategory[] = [];
+
+  for (const entry of rawClasses) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rawId = (entry as Record<string, unknown>).type_id;
+    const rawName = (entry as Record<string, unknown>).type_name;
+    const rawPid = (entry as Record<string, unknown>).type_pid;
+
+    if (rawId === undefined || rawId === null || rawName === undefined || rawName === null) {
+      continue;
+    }
+
+    const id = String(rawId).trim();
+    const name = cleanHtmlTags(String(rawName)).trim();
+    if (!id || !name || seen.has(id)) {
+      continue;
+    }
+
+    seen.add(id);
+    categories.push({
+      id,
+      name,
+      pid:
+        rawPid !== undefined && rawPid !== null
+          ? String(rawPid).trim()
+          : undefined,
+    });
+  }
+
+  return categories;
 }
 
 /**
@@ -57,7 +212,7 @@ async function searchWithCache(
       return { results: [] };
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as ApiVodResponse;
     if (
       !data ||
       !data.list ||
@@ -69,69 +224,127 @@ async function searchWithCache(
     }
 
     // 处理结果数据
-    const allResults = data.list.map((item: ApiSearchItem) => {
-      let episodes: string[] = [];
-      let titles: string[] = [];
-
-      // 使用正则表达式从 vod_play_url 提取 m3u8 链接
-      if (item.vod_play_url) {
-        // 先用 $$$ 分割
-        const vod_play_url_array = item.vod_play_url.split('$$$');
-        // 分集之间#分割，标题和播放链接 $ 分割
-        vod_play_url_array.forEach((url: string) => {
-          const matchEpisodes: string[] = [];
-          const matchTitles: string[] = [];
-          const title_url_array = url.split('#');
-          title_url_array.forEach((title_url: string) => {
-            const episode_title_url = title_url.split('$');
-            if (
-              episode_title_url.length === 2 &&
-              episode_title_url[1].endsWith('.m3u8')
-            ) {
-              matchTitles.push(episode_title_url[0]);
-              matchEpisodes.push(episode_title_url[1]);
-            }
-          });
-          if (matchEpisodes.length > episodes.length) {
-            episodes = matchEpisodes;
-            titles = matchTitles;
-          }
-        });
-      }
-
-      return {
-        id: item.vod_id.toString(),
-        title: item.vod_name.trim().replace(/\s+/g, ' '),
-        poster: item.vod_pic,
-        episodes,
-        episodes_titles: titles,
-        source: apiSite.key,
-        source_name: apiSite.name,
-        class: item.vod_class,
-        year: item.vod_year
-          ? item.vod_year.match(/\d{4}/)?.[0] || ''
-          : 'unknown',
-        desc: cleanHtmlTags(item.vod_content || ''),
-        type_name: item.type_name,
-        douban_id: item.vod_douban_id,
-      };
-    });
+    const allResults = data.list.map((item: ApiSearchItem) =>
+      parseApiVodItem(item, apiSite)
+    );
 
     // 过滤掉集数为 0 的结果
-    const results = allResults.filter((result: SearchResult) => result.episodes.length > 0);
+    const results = allResults.filter(
+      (result: SearchResult) => result.episodes.length > 0
+    );
 
-    const pageCount = page === 1 ? data.pagecount || 1 : undefined;
+    const pageCount = page === 1 ? Number(data.pagecount) || 1 : undefined;
     // 写入缓存（成功）
     setCachedSearchPage(apiSite.key, query, page, 'ok', results, pageCount);
     return { results, pageCount };
   } catch (error: any) {
     clearTimeout(timeoutId);
     // 识别被 AbortController 中止（超时）
-    const aborted = error?.name === 'AbortError' || error?.code === 20 || error?.message?.includes('aborted');
+    const aborted =
+      error?.name === 'AbortError' ||
+      error?.code === 20 ||
+      error?.message?.includes('aborted');
     if (aborted) {
       setCachedSearchPage(apiSite.key, query, page, 'timeout', []);
     }
     return { results: [] };
+  }
+}
+
+export async function getSourceCategoriesFromApi(
+  apiSite: ApiSite,
+  timeoutMs = 8000
+): Promise<SourceCategory[]> {
+  const url = buildVodApiUrl(apiSite.api, { ac: 'list' });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      headers: API_CONFIG.search.headers,
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      return [];
+    }
+
+    const data = (await response.json()) as ApiVodResponse;
+    return parseSourceCategories(data?.class);
+  } catch {
+    clearTimeout(timeoutId);
+    return [];
+  }
+}
+
+export async function browseFromApi(
+  apiSite: ApiSite,
+  options: {
+    typeId?: string;
+    page?: number;
+    timeoutMs?: number;
+  } = {}
+): Promise<SourceBrowseResult> {
+  const { typeId, page = 1, timeoutMs = 10000 } = options;
+  const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+  const url = buildVodApiUrl(apiSite.api, {
+    ac: 'videolist',
+    t: typeId || undefined,
+    pg: safePage,
+  });
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      headers: API_CONFIG.search.headers,
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      throw new Error(`源站请求失败 (HTTP ${response.status})`);
+    }
+
+    const data = (await response.json()) as ApiVodResponse;
+    if (!data || typeof data !== 'object') {
+      throw new Error('源站返回数据格式无效');
+    }
+
+    const rawList: ApiSearchItem[] = Array.isArray(data.list) ? data.list : [];
+    const parsedItems = rawList
+      .map((item) => parseApiVodItem(item, apiSite))
+      .filter(
+        (result) =>
+          Boolean(result.id && result.title) &&
+          (result.episodes.length > 0 || Boolean(apiSite.detail))
+      );
+
+    const parsedPage = Number(data.page) || safePage;
+    const parsedPageCount = Number(data.pagecount) || (rawList.length > 0 ? parsedPage : 0);
+    const parsedTotal = Number(data.total) || parsedItems.length;
+
+    return {
+      items: parsedItems,
+      page: parsedPage,
+      pageCount: parsedPageCount,
+      total: parsedTotal,
+      categories: parseSourceCategories(data.class),
+    };
+  } catch (error: any) {
+    clearTimeout(timeoutId);
+    const aborted =
+      error?.name === 'AbortError' ||
+      error?.code === 20 ||
+      error?.message?.includes('aborted');
+    if (aborted) {
+      throw new Error('源站响应超时，请稍后重试或切换其他片源');
+    }
+    throw error instanceof Error ? error : new Error('获取源站列表失败');
   }
 }
 
@@ -196,7 +409,7 @@ export async function getDetailFromApi(
     return handleSpecialSourceDetail(id, apiSite);
   }
 
-  const detailUrl = `${apiSite.api}${API_CONFIG.detail.path}${id}`;
+  const detailUrl = buildVodApiUrl(apiSite.api, { ac: 'videolist', ids: id });
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
@@ -212,7 +425,7 @@ export async function getDetailFromApi(
     throw new Error(`详情请求失败: ${response.status}`);
   }
 
-  const data = await response.json();
+  const data = (await response.json()) as ApiVodResponse;
 
   if (
     !data ||
@@ -224,45 +437,21 @@ export async function getDetailFromApi(
   }
 
   const videoDetail = data.list[0];
-  let episodes: string[] = [];
-  let titles: string[] = [];
-
-  // 处理播放源拆分
-  if (videoDetail.vod_play_url) {
-    // 先用 $$$ 分割
-    const vod_play_url_array = videoDetail.vod_play_url.split('$$$');
-    // 分集之间#分割，标题和播放链接 $ 分割
-    vod_play_url_array.forEach((url: string) => {
-      const matchEpisodes: string[] = [];
-      const matchTitles: string[] = [];
-      const title_url_array = url.split('#');
-      title_url_array.forEach((title_url: string) => {
-        const episode_title_url = title_url.split('$');
-        if (
-          episode_title_url.length === 2 &&
-          episode_title_url[1].endsWith('.m3u8')
-        ) {
-          matchTitles.push(episode_title_url[0]);
-          matchEpisodes.push(episode_title_url[1]);
-        }
-      });
-      if (matchEpisodes.length > episodes.length) {
-        episodes = matchEpisodes;
-        titles = matchTitles;
-      }
-    });
-  }
+  let { episodes, titles } = extractEpisodesFromVodPlayUrl(
+    videoDetail.vod_play_url
+  );
 
   // 如果播放源为空，则尝试从内容中解析 m3u8
   if (episodes.length === 0 && videoDetail.vod_content) {
     const matches = videoDetail.vod_content.match(M3U8_PATTERN) || [];
     episodes = matches.map((link: string) => link.replace(/^\$/, ''));
+    titles = episodes.map((_, idx) => String(idx + 1));
   }
 
   return {
     id: id.toString(),
     title: videoDetail.vod_name,
-    poster: videoDetail.vod_pic,
+    poster: videoDetail.vod_pic || '',
     episodes,
     episodes_titles: titles,
     source: apiSite.key,
@@ -271,7 +460,7 @@ export async function getDetailFromApi(
     year: videoDetail.vod_year
       ? videoDetail.vod_year.match(/\d{4}/)?.[0] || ''
       : 'unknown',
-    desc: cleanHtmlTags(videoDetail.vod_content),
+    desc: cleanHtmlTags(videoDetail.vod_content || ''),
     type_name: videoDetail.type_name,
     douban_id: videoDetail.vod_douban_id,
   };

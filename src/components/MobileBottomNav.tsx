@@ -2,7 +2,7 @@
 
 'use client';
 
-import { Cat, Clover, Film, Home, Radio, Star, Tv } from 'lucide-react';
+import { Cat, Clover, Film, Home, Library, Radio, Star, Tv } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -43,6 +43,11 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
       href: '/douban?type=show',
     },
     {
+      icon: Library,
+      label: '源片库',
+      href: '/sources',
+    },
+    {
       icon: Radio,
       label: '直播',
       href: '/live',
@@ -72,7 +77,9 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
 
     return (
       decodedActive === decodedItemHref ||
-      (decodedActive.startsWith('/douban') &&
+      decodedActive.startsWith(`${decodedItemHref}?`) ||
+      (Boolean(typeMatch) &&
+        decodedActive.startsWith('/douban') &&
         decodedActive.includes(`type=${typeMatch}`))
     );
   };

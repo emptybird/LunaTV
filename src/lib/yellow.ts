@@ -27,3 +27,14 @@ export const yellowWords = [
   '伦理',
   '日本伦理',
 ];
+
+export function isYellowType(typeName?: string): boolean {
+  if (!typeName) return false;
+  const normalized = typeName.toLowerCase();
+  return yellowWords.some((word) => normalized.includes(word.toLowerCase()));
+}
+
+export function isYellowSource(sourceName?: string): boolean {
+  if (!sourceName) return false;
+  return sourceName.includes('🔞') || isYellowType(sourceName);
+}
