@@ -79,7 +79,7 @@ function HeroFrame({
             src={image}
             alt=''
             referrerPolicy='no-referrer'
-            className='h-full w-full object-cover object-center blur-[10px] md:blur-[20px]'
+            className='h-full w-full object-cover object-center blur-[6px] md:blur-[12px]'
           />
         </div>
       )}
