@@ -33,21 +33,38 @@ const manifestTemplate = {
       src: '/icons/icon-192x192.png',
       sizes: '192x192',
       type: 'image/png',
+      purpose: 'any',
     },
     {
       src: '/icons/icon-256x256.png',
       sizes: '256x256',
       type: 'image/png',
+      purpose: 'any',
     },
     {
       src: '/icons/icon-384x384.png',
       sizes: '384x384',
       type: 'image/png',
+      purpose: 'any',
     },
     {
       src: '/icons/icon-512x512.png',
       sizes: '512x512',
       type: 'image/png',
+      purpose: 'any',
+    },
+    // Android 会把主屏图标裁成圆形或圆角方形，图形要落在中间 80% 的安全区里
+    {
+      src: '/icons/icon-maskable-192x192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+    {
+      src: '/icons/icon-maskable-512x512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
     },
   ],
 };
