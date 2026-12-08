@@ -1,59 +1,49 @@
-import { BackButton } from './BackButton';
-import MobileBottomNav from './MobileBottomNav';
-import MobileHeader from './MobileHeader';
-import Sidebar from './Sidebar';
-import { ThemeToggle } from './ThemeToggle';
-import { UserMenu } from './UserMenu';
+import { isLibraryPath } from '@/lib/nav';
+
+import LibraryTabs from './LibraryTabs';
+import MobileTabBar from './MobileTabBar';
+import TopNav from './TopNav';
 
 interface PageLayoutProps {
   children: React.ReactNode;
   activePath?: string;
+  /** 首页：顶部导航压在大图上，内容从页面最顶端开始 */
+  overlayHeader?: boolean;
 }
 
-const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
+const PageLayout = ({
+  children,
+  activePath = '/',
+  overlayHeader = false,
+}: PageLayoutProps) => {
+  const isPlayer = activePath.startsWith('/play');
+  const isLibrary = isLibraryPath(activePath);
+
   return (
-    <div className='w-full min-h-screen'>
-      {/* 移动端头部 */}
-      <MobileHeader showBackButton={['/play', '/live'].includes(activePath)} />
+    <div className='min-h-screen w-full'>
+      <TopNav
+        activePath={activePath}
+        overlay={overlayHeader}
+        showBack={isPlayer}
+      />
 
-      {/* 主要布局容器 */}
-      <div className='flex md:grid md:grid-cols-[auto_1fr] w-full min-h-screen md:min-h-auto'>
-        {/* 侧边栏 - 桌面端显示，移动端隐藏 */}
-        <div className='hidden md:block'>
-          <Sidebar activePath={activePath} />
-        </div>
+      <main
+        className={`min-w-0 ${
+          overlayHeader
+            ? ''
+            : 'pt-[calc(3rem_+_env(safe-area-inset-top))] md:pt-16'
+        } ${
+          isPlayer
+            ? 'pb-10'
+            : 'pb-[calc(4.5rem_+_env(safe-area-inset-bottom))] md:pb-16'
+        }`}
+      >
+        {isLibrary && <LibraryTabs activePath={activePath} />}
+        {children}
+      </main>
 
-        {/* 主内容区域 */}
-        <div className='relative min-w-0 flex-1 transition-all duration-300'>
-          {/* 桌面端左上角返回按钮 */}
-          {['/play', '/live'].includes(activePath) && (
-            <div className='absolute top-3 left-1 z-20 hidden md:flex'>
-              <BackButton />
-            </div>
-          )}
-
-          {/* 桌面端顶部按钮 */}
-          <div className='absolute top-2 right-4 z-20 hidden md:flex items-center gap-2'>
-            <ThemeToggle />
-            <UserMenu />
-          </div>
-
-          {/* 主内容 */}
-          <main
-            className='flex-1 md:min-h-0 mb-14 md:mb-0 md:mt-0 mt-12'
-            style={{
-              paddingBottom: 'calc(3.5rem + env(safe-area-inset-bottom))',
-            }}
-          >
-            {children}
-          </main>
-        </div>
-      </div>
-
-      {/* 移动端底部导航 */}
-      <div className='md:hidden'>
-        <MobileBottomNav activePath={activePath} />
-      </div>
+      {/* 播放页不显示底部导航，留出完整的观看空间 */}
+      {!isPlayer && <MobileTabBar activePath={activePath} />}
     </div>
   );
 };

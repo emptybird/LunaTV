@@ -196,7 +196,7 @@ export default function EpgScrollableRow({
         {currentPlayingIndex !== -1 && (
           <button
             onClick={scrollToCurrentProgram}
-            className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 sm:py-2 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-green-600 dark:hover:text-green-400 bg-gray-300/50 dark:bg-gray-800 hover:bg-green-50 dark:hover:bg-green-900/20 rounded-lg border border-gray-200 dark:border-gray-700 hover:border-green-300 dark:hover:border-green-700 transition-all duration-200"
+            className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 sm:py-2 text-xs font-medium text-white/65 hover:text-white bg-white/[0.06] hover:bg-white/10 rounded-lg border border-white/10 hover:border-white/20 transition-all duration-200"
             title="滚动到当前播放位置"
           >
             <Target className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -225,7 +225,7 @@ export default function EpgScrollableRow({
               <div
                 key={index}
                 className={`flex-shrink-0 w-36 sm:w-48 p-2 sm:p-3 rounded-lg border transition-all duration-200 flex flex-col min-h-[100px] sm:min-h-[120px] ${isPlaying
-                  ? 'bg-green-500/10 dark:bg-green-500/20 border-green-500/30'
+                  ? 'bg-white/[0.08] border-white/25'
                   : isFinishedProgram
                     ? 'bg-gray-300/50 dark:bg-gray-800 border-gray-300 dark:border-gray-700'
                     : isUpcomingProgram
@@ -236,7 +236,7 @@ export default function EpgScrollableRow({
                 {/* 时间显示在顶部 */}
                 <div className="flex items-center justify-between mb-2 sm:mb-3 flex-shrink-0">
                   <span className={`text-xs font-medium ${isPlaying
-                    ? 'text-green-600 dark:text-green-400'
+                    ? 'text-white'
                     : isFinishedProgram
                       ? 'text-gray-500 dark:text-gray-400'
                       : isUpcomingProgram
@@ -253,7 +253,7 @@ export default function EpgScrollableRow({
                 {/* 标题在中间，占据剩余空间 */}
                 <div
                   className={`text-xs sm:text-sm font-medium flex-1 ${isPlaying
-                    ? 'text-green-900 dark:text-green-100'
+                    ? 'text-white'
                     : isFinishedProgram
                       ? 'text-gray-600 dark:text-gray-400'
                       : isUpcomingProgram
@@ -277,8 +277,8 @@ export default function EpgScrollableRow({
                 {/* 正在播放状态在底部 */}
                 {isPlaying && (
                   <div className="mt-auto pt-1 sm:pt-2 flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
-                    <div className="w-1.5 h-1.5 sm:w-2 sm:h-2 bg-green-500 rounded-full animate-pulse"></div>
-                    <span className="text-xs text-green-600 dark:text-green-400 font-medium">
+                    <div className="w-1.5 h-1.5 sm:w-2 sm:h-2 bg-red-500 rounded-full animate-pulse"></div>
+                    <span className="text-xs text-white font-medium">
                       正在播放
                     </span>
                   </div>

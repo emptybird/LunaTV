@@ -1,6 +1,14 @@
 /* eslint-disable @typescript-eslint/no-explicit-any,react-hooks/exhaustive-deps,@typescript-eslint/no-empty-function */
 
-import { ExternalLink, Heart, Link, PlayCircleIcon, Radio, Trash2 } from 'lucide-react';
+import {
+  ExternalLink,
+  Heart,
+  Link,
+  Play,
+  PlayCircleIcon,
+  Radio,
+  Trash2,
+} from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import React, {
@@ -533,11 +541,65 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
     handleDeleteRecord,
   ]);
 
+  // 海报下方的信息行：年份、集数、评分、来源，按卡片场景取用
+  const metaParts = useMemo(() => {
+    const parts: string[] = [];
+    const hasYear = Boolean(
+      actualYear && actualYear !== 'unknown' && actualYear.trim() !== ''
+    );
+    const isSeries = Boolean(actualEpisodes && actualEpisodes > 1);
+    const sourceCount = dynamicSourceNames
+      ? new Set(dynamicSourceNames).size
+      : 0;
+
+    if (from === 'douban') {
+      if (hasYear) parts.push(actualYear as string);
+      if (rate) parts.push(rate);
+    } else if (from === 'playrecord') {
+      if (isSeries && currentEpisode) parts.push(`第 ${currentEpisode} 集`);
+      if (source_name) parts.push(source_name);
+    } else if (from === 'favorite') {
+      if (isSeries) {
+        parts.push(
+          currentEpisode ? `看到第 ${currentEpisode} 集` : `${actualEpisodes} 集`
+        );
+      }
+      if (source_name) parts.push(source_name);
+    } else {
+      if (hasYear) parts.push(actualYear as string);
+      if (isSeries) parts.push(`${actualEpisodes} 集`);
+      if (isAggregate) {
+        if (sourceCount > 0) parts.push(`${sourceCount} 个源`);
+      } else if (source_name) {
+        parts.push(source_name);
+      }
+    }
+    return parts;
+  }, [
+    from,
+    actualYear,
+    rate,
+    actualEpisodes,
+    currentEpisode,
+    source_name,
+    isAggregate,
+    dynamicSourceNames,
+  ]);
+
   return (
     <>
       <div
-        className='group relative w-full rounded-lg bg-transparent cursor-pointer transition-all duration-300 ease-in-out hover:scale-[1.05] hover:z-[500]'
+        className='group relative w-full cursor-pointer select-none rounded-lg outline-none'
+        role='link'
+        tabIndex={0}
+        aria-label={actualTitle}
         onClick={handleClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            handleClick();
+          }
+        }}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={clearHoverPrefetchTimer}
         {...longPressProps}
@@ -548,54 +610,39 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
           WebkitTouchCallout: 'none',
           WebkitTapHighlightColor: 'transparent',
           touchAction: 'manipulation',
-          // 禁用右键菜单和长按菜单
-          pointerEvents: 'auto',
         } as React.CSSProperties}
         onContextMenu={(e) => {
-          // 阻止默认右键菜单
+          // 阻止默认右键菜单，改为弹出操作菜单
           e.preventDefault();
           e.stopPropagation();
-
-          // 右键弹出操作菜单
           setShowMobileActions(true);
 
           // 异步检查收藏状态，不阻塞菜单显示
-          if (from === 'search' && !isAggregate && actualSource && actualId && searchFavorited === null) {
+          if (
+            from === 'search' &&
+            !isAggregate &&
+            actualSource &&
+            actualId &&
+            searchFavorited === null
+          ) {
             checkSearchFavoriteStatus();
           }
-
-          return false;
         }}
-
-        onDragStart={(e) => {
-          // 阻止拖拽
-          e.preventDefault();
-          return false;
-        }}
+        onDragStart={(e) => e.preventDefault()}
       >
-        {/* 海报容器 */}
-        <div
-          className={`relative aspect-[2/3] overflow-hidden rounded-lg ${origin === 'live' ? 'ring-1 ring-gray-300/80 dark:ring-gray-600/80' : ''}`}
-          style={{
-            WebkitUserSelect: 'none',
-            userSelect: 'none',
-            WebkitTouchCallout: 'none',
-          } as React.CSSProperties}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            return false;
-          }}
-        >
-          {/* 骨架屏 */}
+        {/* 海报 */}
+        <div className='relative aspect-[2/3] overflow-hidden rounded-lg bg-white/[0.04] ring-1 ring-white/[0.06] transition-shadow duration-200 group-focus-visible:ring-2 group-focus-visible:ring-white/90 sm:group-hover:ring-2 sm:group-hover:ring-white/90'>
+          {/* 加载占位 */}
           {!isLoading && <ImagePlaceholder aspectRatio='aspect-[2/3]' />}
           {/* 图片 */}
           <Image
             src={processImageUrl(actualPoster)}
             alt={actualTitle}
             fill
-            className={origin === 'live' ? 'object-contain' : 'object-cover'}
+            className={origin === 'live' ? 'object-contain p-4' : 'object-cover'}
             referrerPolicy='no-referrer'
             loading='lazy'
+            draggable={false}
             onLoadingComplete={() => setIsLoading(true)}
             onError={(e) => {
               // 图片加载失败时的重试机制
@@ -608,462 +655,75 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
               }
             }}
             style={{
-              // 禁用图片的默认长按效果
               WebkitUserSelect: 'none',
               userSelect: 'none',
               WebkitTouchCallout: 'none',
               pointerEvents: 'none', // 图片不响应任何指针事件
             } as React.CSSProperties}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              return false;
-            }}
-            onDragStart={(e) => {
-              e.preventDefault();
-              return false;
-            }}
           />
 
-          {/* 悬浮遮罩 */}
-          <div
-            className='absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent transition-opacity duration-300 ease-in-out opacity-0 group-hover:opacity-100'
-            style={{
-              WebkitUserSelect: 'none',
-              userSelect: 'none',
-              WebkitTouchCallout: 'none',
-            } as React.CSSProperties}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              return false;
-            }}
-          />
-
-          {/* 播放按钮 */}
-          {config.showPlayButton && (
-            <div
-              data-button="true"
-              className='absolute inset-0 flex items-center justify-center opacity-0 transition-all duration-300 ease-in-out delay-75 group-hover:opacity-100 group-hover:scale-100'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              <PlayCircleIcon
-                size={50}
-                strokeWidth={0.8}
-                className='text-white fill-transparent transition-all duration-300 ease-out hover:fill-green-500 hover:scale-[1.1]'
-                style={{
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
+          {/* 观看进度 */}
+          {config.showProgress && progress > 0 && (
+            <div className='absolute inset-x-0 bottom-0 h-1 bg-white/20'>
+              <div
+                className='h-full bg-accent'
+                style={{ width: `${Math.min(100, progress)}%` }}
               />
             </div>
           )}
 
-          {/* 操作按钮 */}
-          {(config.showHeart || config.showCheckCircle) && (
-            <div
-              data-button="true"
-              className='absolute bottom-3 right-3 flex gap-3 opacity-0 translate-y-2 transition-all duration-300 ease-in-out sm:group-hover:opacity-100 sm:group-hover:translate-y-0'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              {config.showCheckCircle && (
-                <Trash2
-                  onClick={handleDeleteRecord}
-                  size={20}
-                  className='text-white transition-all duration-300 ease-out hover:stroke-red-500 hover:scale-[1.1]'
-                  style={{
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
-                />
-              )}
+          {/* 悬停操作（桌面端） */}
+          {config.showPlayButton && (
+            <div className='pointer-events-none absolute inset-x-0 bottom-0 hidden items-center gap-2 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-2.5 pt-14 opacity-0 transition-all duration-200 sm:flex sm:translate-y-1 sm:group-hover:pointer-events-auto sm:group-hover:translate-y-0 sm:group-hover:opacity-100'>
+              <span className='inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[13px] font-semibold text-accent-fg'>
+                <Play className='h-3 w-3' fill='currentColor' aria-hidden='true' />
+                {origin === 'live' ? '观看' : '播放'}
+              </span>
+              <span className='flex-1' />
               {config.showHeart && from !== 'search' && (
-                <Heart
+                <button
+                  type='button'
+                  data-button='true'
+                  aria-label={favorited ? '取消收藏' : '收藏'}
                   onClick={handleToggleFavorite}
-                  size={20}
-                  className={`transition-all duration-300 ease-out ${favorited
-                    ? 'fill-red-600 stroke-red-600'
-                    : 'fill-transparent stroke-white hover:stroke-red-400'
-                    } hover:scale-[1.1]`}
-                  style={{
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
-                />
+                  className='grid h-8 w-8 place-items-center rounded-lg bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/25'
+                >
+                  <Heart
+                    className={`h-4 w-4 ${favorited ? 'fill-white' : ''}`}
+                    aria-hidden='true'
+                  />
+                </button>
+              )}
+              {config.showCheckCircle && (
+                <button
+                  type='button'
+                  data-button='true'
+                  aria-label='删除观看记录'
+                  onClick={handleDeleteRecord}
+                  className='grid h-8 w-8 place-items-center rounded-lg bg-white/15 text-white backdrop-blur transition-colors hover:bg-red-500/80'
+                >
+                  <Trash2 className='h-4 w-4' aria-hidden='true' />
+                </button>
               )}
             </div>
           )}
-
-          {/* 年份徽章 */}
-          {config.showYear && actualYear && actualYear !== 'unknown' && actualYear.trim() !== '' && (
-            <div
-              className="absolute top-2 bg-black/50 text-white text-xs font-medium px-2 py-1 rounded backdrop-blur-sm shadow-sm transition-all duration-300 ease-out group-hover:opacity-90 left-2"
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              {actualYear}
-            </div>
-          )}
-
-          {/* 徽章 */}
-          {config.showRating && rate && (
-            <div
-              className='absolute top-2 right-2 bg-pink-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md transition-all duration-300 ease-out group-hover:scale-110'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              {rate}
-            </div>
-          )}
-
-          {actualEpisodes && actualEpisodes > 1 && (
-            <div
-              className='absolute top-2 right-2 bg-green-500 text-white text-xs font-semibold px-2 py-1 rounded-md shadow-md transition-all duration-300 ease-out group-hover:scale-110'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              {currentEpisode
-                ? `${currentEpisode}/${actualEpisodes}`
-                : actualEpisodes}
-            </div>
-          )}
-
-          {/* 豆瓣链接 */}
-          {config.showDoubanLink && actualDoubanId && actualDoubanId !== 0 && (
-            <a
-              href={
-                isBangumi
-                  ? `https://bgm.tv/subject/${actualDoubanId.toString()}`
-                  : `https://movie.douban.com/subject/${actualDoubanId.toString()}`
-              }
-              target='_blank'
-              rel='noopener noreferrer'
-              onClick={(e) => e.stopPropagation()}
-              className='absolute top-2 left-2 opacity-0 -translate-x-2 transition-all duration-300 ease-in-out delay-100 sm:group-hover:opacity-100 sm:group-hover:translate-x-0'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              <div
-                className='bg-green-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'
-                style={{
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
-              >
-                <Link
-                  size={16}
-                  style={{
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                    pointerEvents: 'none',
-                  } as React.CSSProperties}
-                />
-              </div>
-            </a>
-          )}
-
-          {/* 聚合播放源指示器 */}
-          {isAggregate && dynamicSourceNames && dynamicSourceNames.length > 0 && (() => {
-            const uniqueSources = Array.from(new Set(dynamicSourceNames));
-            const sourceCount = uniqueSources.length;
-
-            return (
-              <div
-                className='absolute bottom-2 right-2 opacity-0 transition-all duration-300 ease-in-out delay-75 sm:group-hover:opacity-100'
-                style={{
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
-              >
-                <div
-                  className='relative group/sources'
-                  style={{
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties}
-                >
-                  <div
-                    className='bg-gray-700 text-white text-xs font-bold w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shadow-md hover:bg-gray-600 hover:scale-[1.1] transition-all duration-300 ease-out cursor-pointer'
-                    style={{
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                      WebkitTouchCallout: 'none',
-                    } as React.CSSProperties}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      return false;
-                    }}
-                  >
-                    {sourceCount}
-                  </div>
-
-                  {/* 播放源详情悬浮框 */}
-                  {(() => {
-                    // 优先显示的播放源（常见的主流平台）
-                    const prioritySources = ['爱奇艺', '腾讯视频', '优酷', '芒果TV', '哔哩哔哩', 'Netflix', 'Disney+'];
-
-                    // 按优先级排序播放源
-                    const sortedSources = uniqueSources.sort((a, b) => {
-                      const aIndex = prioritySources.indexOf(a);
-                      const bIndex = prioritySources.indexOf(b);
-                      if (aIndex !== -1 && bIndex !== -1) return aIndex - bIndex;
-                      if (aIndex !== -1) return -1;
-                      if (bIndex !== -1) return 1;
-                      return a.localeCompare(b);
-                    });
-
-                    const maxDisplayCount = 6; // 最多显示6个
-                    const displaySources = sortedSources.slice(0, maxDisplayCount);
-                    const hasMore = sortedSources.length > maxDisplayCount;
-                    const remainingCount = sortedSources.length - maxDisplayCount;
-
-                    return (
-                      <div
-                        className='absolute bottom-full mb-2 opacity-0 invisible group-hover/sources:opacity-100 group-hover/sources:visible transition-all duration-200 ease-out delay-100 pointer-events-none z-50 right-0 sm:right-0 -translate-x-0 sm:translate-x-0'
-                        style={{
-                          WebkitUserSelect: 'none',
-                          userSelect: 'none',
-                          WebkitTouchCallout: 'none',
-                        } as React.CSSProperties}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          return false;
-                        }}
-                      >
-                        <div
-                          className='bg-gray-800/90 backdrop-blur-sm text-white text-xs sm:text-xs rounded-lg shadow-xl border border-white/10 p-1.5 sm:p-2 min-w-[100px] sm:min-w-[120px] max-w-[140px] sm:max-w-[200px] overflow-hidden'
-                          style={{
-                            WebkitUserSelect: 'none',
-                            userSelect: 'none',
-                            WebkitTouchCallout: 'none',
-                          } as React.CSSProperties}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            return false;
-                          }}
-                        >
-                          {/* 单列布局 */}
-                          <div className='space-y-0.5 sm:space-y-1'>
-                            {displaySources.map((sourceName, index) => (
-                              <div key={index} className='flex items-center gap-1 sm:gap-1.5'>
-                                <div className='w-0.5 h-0.5 sm:w-1 sm:h-1 bg-blue-400 rounded-full flex-shrink-0'></div>
-                                <span className='truncate text-[10px] sm:text-xs leading-tight' title={sourceName}>
-                                  {sourceName}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* 显示更多提示 */}
-                          {hasMore && (
-                            <div className='mt-1 sm:mt-2 pt-1 sm:pt-1.5 border-t border-gray-700/50'>
-                              <div className='flex items-center justify-center text-gray-400'>
-                                <span className='text-[10px] sm:text-xs font-medium'>+{remainingCount} 播放源</span>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* 小箭头 */}
-                          <div className='absolute top-full right-2 sm:right-3 w-0 h-0 border-l-[4px] border-r-[4px] border-t-[4px] sm:border-l-[6px] sm:border-r-[6px] sm:border-t-[6px] border-transparent border-t-gray-800/90'></div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-              </div>
-            );
-          })()}
         </div>
 
-        {/* 进度条 */}
-        {config.showProgress && progress !== undefined && (
+        {/* 标题与信息 */}
+        <div className='mt-2.5 min-w-0'>
           <div
-            className='mt-1 h-1 w-full bg-gray-200 rounded-full overflow-hidden'
-            style={{
-              WebkitUserSelect: 'none',
-              userSelect: 'none',
-              WebkitTouchCallout: 'none',
-            } as React.CSSProperties}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              return false;
-            }}
+            className='truncate text-sm font-medium leading-snug text-white/95 sm:text-[15px]'
+            title={actualTitle}
           >
-            <div
-              className='h-full bg-green-500 transition-all duration-500 ease-out'
-              style={{
-                width: `${progress}%`,
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            />
+            {actualTitle}
           </div>
-        )}
-
-        {/* 标题与来源 */}
-        <div
-          className='mt-2 text-center'
-          style={{
-            WebkitUserSelect: 'none',
-            userSelect: 'none',
-            WebkitTouchCallout: 'none',
-          } as React.CSSProperties}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            return false;
-          }}
-        >
-          <div
-            className='relative'
-            style={{
-              WebkitUserSelect: 'none',
-              userSelect: 'none',
-              WebkitTouchCallout: 'none',
-            } as React.CSSProperties}
-          >
-            <span
-              className='block text-sm font-semibold truncate text-gray-900 dark:text-gray-100 transition-colors duration-300 ease-in-out group-hover:text-green-600 dark:group-hover:text-green-400 peer'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              {actualTitle}
-            </span>
-            {/* 自定义 tooltip */}
-            <div
-              className='absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 px-3 py-1 bg-gray-800 text-white text-xs rounded-md shadow-lg opacity-0 invisible peer-hover:opacity-100 peer-hover:visible transition-all duration-200 ease-out delay-100 whitespace-nowrap pointer-events-none'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              {actualTitle}
-              <div
-                className='absolute top-full left-1/2 transform -translate-x-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-gray-800'
-                style={{
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties}
-              ></div>
+          {metaParts.length > 0 && (
+            <div className='mt-1 flex min-w-0 items-center gap-1 text-xs leading-snug text-white/55 sm:text-[13px]'>
+              {origin === 'live' && (
+                <Radio className='h-3 w-3 shrink-0' aria-hidden='true' />
+              )}
+              <span className='truncate'>{metaParts.join(' · ')}</span>
             </div>
-          </div>
-          {config.showSourceName && source_name && (
-            <span
-              className='block text-xs text-gray-500 dark:text-gray-400 mt-1'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              <span
-                className='inline-block border rounded px-2 py-0.5 border-gray-500/60 dark:border-gray-400/60 transition-all duration-300 ease-in-out group-hover:border-green-500/60 group-hover:text-green-600 dark:group-hover:text-green-400'
-                style={{
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
-              >
-                {origin === 'live' && (
-                  <Radio size={12} className="inline-block text-gray-500 dark:text-gray-400 mr-1.5" />
-                )}
-                {source_name}
-              </span>
-            </span>
           )}
         </div>
       </div>

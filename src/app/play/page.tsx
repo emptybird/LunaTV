@@ -3,7 +3,12 @@
 'use client';
 
 import Hls from 'hls.js';
-import { Heart } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Heart,
+  PanelRightClose,
+  PanelRightOpen,
+} from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
 
@@ -39,7 +44,7 @@ import {
   SourceVideoInfo,
 } from '@/lib/source-ranking';
 import { SearchResult } from '@/lib/types';
-import { getVideoResolutionFromM3u8, processImageUrl } from '@/lib/utils';
+import { getVideoResolutionFromM3u8 } from '@/lib/utils';
 
 import EpisodeSelector from '@/components/EpisodeSelector';
 import PageLayout from '@/components/PageLayout';
@@ -70,7 +75,7 @@ function PlayPageClient() {
   const [loadingStage, setLoadingStage] = useState<
     'searching' | 'preferring' | 'fetching' | 'ready'
   >('searching');
-  const [loadingMessage, setLoadingMessage] = useState('正在搜索播放源...');
+  const [loadingMessage, setLoadingMessage] = useState('正在搜索片源…');
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<SearchResult | null>(null);
 
@@ -1073,7 +1078,7 @@ function PlayPageClient() {
 
       // 立即挂载播放器开始拉流，不再人为硬编码等待 1000ms
       setLoadingStage('ready');
-      setLoadingMessage('✨ 准备就绪，即将开始播放...');
+      setLoadingMessage('准备就绪，马上开始播放…');
       setLoading(false);
     };
 
@@ -1088,7 +1093,7 @@ function PlayPageClient() {
       // 快车道：已知 source 与 id 且无需优选时，直接拉取单源详情立刻起播，全源搜索放后台异步补全
       if (currentSource && currentId && !needPreferRef.current) {
         setLoadingStage('fetching');
-        setLoadingMessage('🎬 正在获取视频详情...');
+        setLoadingMessage('正在获取影片详情…');
 
         const directDetail = await fetchSourceDetail(currentSource, currentId);
         if (cancelled) return;
@@ -1117,7 +1122,7 @@ function PlayPageClient() {
 
       // 未知源（首页豆瓣/Bangumi 卡片）或聚合优选：通过分片 SSE 流式早停快速起播
       setLoadingStage('searching');
-      setLoadingMessage('🔍 正在搜索播放源...');
+      setLoadingMessage('正在搜索片源…');
 
       const query = (searchTitle || videoTitle).trim();
       const targetCount = optimizationEnabled
@@ -1140,7 +1145,7 @@ function PlayPageClient() {
         const fallbackQueries = buildFallbackSearchQueries(query, altTitle);
         for (const fallbackQuery of fallbackQueries) {
           if (cancelled) return;
-          setLoadingMessage('🔍 正在尝试别名/简化片名搜索...');
+          setLoadingMessage('正在用别名或简化片名搜索…');
           const fallbackMatches = await startStreamingSourcesSearch(
             fallbackQuery,
             {
@@ -1178,7 +1183,7 @@ function PlayPageClient() {
         }
       } else if (optimizationEnabled && sourcesInfo.length > 1) {
         setLoadingStage('preferring');
-        setLoadingMessage('⚡ 正在优选最佳播放源...');
+        setLoadingMessage('正在测速，挑选最快的线路…');
         const firstPrefer = await preferBestSource(
           sourcesInfo,
           currentEpisodeIndexRef.current
@@ -1333,7 +1338,7 @@ function PlayPageClient() {
     setPlaybackError(null);
     setVideoLoadingStage('sourceChanging');
     setVideoLoadingMessage(
-      `当前播放源不可用，正在切换至「${candidate.source_name || candidate.source}」...`
+      `这条线路不可用，正在切换到「${candidate.source_name || candidate.source}」…`
     );
     setIsVideoLoading(true);
     setVideoTitle(candidate.title || videoTitleRef.current);
@@ -1385,7 +1390,7 @@ function PlayPageClient() {
       if (sourceSearchLoadingRef.current) {
         waitingForFailoverRef.current = true;
         setVideoLoadingStage('sourceChanging');
-        setVideoLoadingMessage('当前源加载失败，正在等待其他播放源...');
+        setVideoLoadingMessage('这条线路加载失败，正在等待其他线路…');
         setIsVideoLoading(true);
         return;
       }
@@ -1414,7 +1419,7 @@ function PlayPageClient() {
       waitingForFailoverRef.current = false;
       setVideoLoadingMessage('');
       setIsVideoLoading(false);
-      setPlaybackError('当前播放源无法加载，请点击右侧「换源」尝试其他线路');
+      setPlaybackError('这条线路加载失败，可以在「线路」里换一条试试');
     }
   }, [availableSources, sourceSearchLoading]);
 
@@ -1941,7 +1946,7 @@ function PlayPageClient() {
         playsInline: true,
         autoPlayback: false,
         airplay: true,
-        theme: '#22c55e',
+        theme: '#F2F2F2',
         lang: 'zh-cn',
         hotkey: false,
         fastForward: true,
@@ -2368,88 +2373,54 @@ function PlayPageClient() {
   }, []);
 
   if (loading) {
+    const steps = [
+      {
+        label: '查找片源',
+        active: loadingStage === 'searching' || loadingStage === 'fetching',
+        done: loadingStage === 'preferring' || loadingStage === 'ready',
+      },
+      {
+        label: '测速选线',
+        active: loadingStage === 'preferring',
+        done: loadingStage === 'ready',
+      },
+      { label: '准备播放', active: loadingStage === 'ready', done: false },
+    ];
+    const progress =
+      loadingStage === 'ready' ? 100 : loadingStage === 'preferring' ? 66 : 33;
+
     return (
       <PageLayout activePath='/play'>
-        <div className='flex items-center justify-center min-h-screen bg-transparent'>
-          <div className='text-center max-w-md mx-auto px-6'>
-            {/* 动画影院图标 */}
-            <div className='relative mb-8'>
-              <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-green-500 to-emerald-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
-                <div className='text-white text-4xl'>
-                  {loadingStage === 'searching' && '🔍'}
-                  {loadingStage === 'preferring' && '⚡'}
-                  {loadingStage === 'fetching' && '🎬'}
-                  {loadingStage === 'ready' && '✨'}
-                </div>
-                {/* 旋转光环 */}
-                <div className='absolute -inset-2 bg-gradient-to-r from-green-500 to-emerald-600 rounded-2xl opacity-20 animate-spin'></div>
-              </div>
-
-              {/* 浮动粒子效果 */}
-              <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
-                <div className='absolute top-2 left-2 w-2 h-2 bg-green-400 rounded-full animate-bounce'></div>
-                <div
-                  className='absolute top-4 right-4 w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce'
-                  style={{ animationDelay: '0.5s' }}
-                ></div>
-                <div
-                  className='absolute bottom-3 left-6 w-1 h-1 bg-lime-400 rounded-full animate-bounce'
-                  style={{ animationDelay: '1s' }}
-                ></div>
-              </div>
+        <div className='flex min-h-[70vh] items-center justify-center px-6'>
+          <div className='w-full max-w-sm' role='status' aria-live='polite'>
+            {videoTitle && (
+              <h1 className='mb-6 truncate text-2xl font-bold text-white'>
+                {videoTitle}
+              </h1>
+            )}
+            <div className='h-[3px] w-full overflow-hidden rounded-full bg-white/10'>
+              <div
+                className='h-full rounded-full bg-accent transition-all duration-700 ease-out'
+                style={{ width: `${progress}%` }}
+              />
             </div>
-
-            {/* 进度指示器 */}
-            <div className='mb-6 w-80 mx-auto'>
-              <div className='flex justify-center space-x-2 mb-4'>
-                <div
-                  className={`w-3 h-3 rounded-full transition-all duration-500 ${loadingStage === 'searching' || loadingStage === 'fetching'
-                    ? 'bg-green-500 scale-125'
-                    : loadingStage === 'preferring' ||
-                      loadingStage === 'ready'
-                      ? 'bg-green-500'
-                      : 'bg-gray-300'
-                    }`}
-                ></div>
-                <div
-                  className={`w-3 h-3 rounded-full transition-all duration-500 ${loadingStage === 'preferring'
-                    ? 'bg-green-500 scale-125'
-                    : loadingStage === 'ready'
-                      ? 'bg-green-500'
-                      : 'bg-gray-300'
-                    }`}
-                ></div>
-                <div
-                  className={`w-3 h-3 rounded-full transition-all duration-500 ${loadingStage === 'ready'
-                    ? 'bg-green-500 scale-125'
-                    : 'bg-gray-300'
-                    }`}
-                ></div>
-              </div>
-
-              {/* 进度条 */}
-              <div className='w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2 overflow-hidden'>
-                <div
-                  className='h-full bg-gradient-to-r from-green-500 to-emerald-600 rounded-full transition-all duration-1000 ease-out'
-                  style={{
-                    width:
-                      loadingStage === 'searching' ||
-                        loadingStage === 'fetching'
-                        ? '33%'
-                        : loadingStage === 'preferring'
-                          ? '66%'
-                          : '100%',
-                  }}
-                ></div>
-              </div>
-            </div>
-
-            {/* 加载消息 */}
-            <div className='space-y-2'>
-              <p className='text-xl font-semibold text-gray-800 dark:text-gray-200 animate-pulse'>
-                {loadingMessage}
-              </p>
-            </div>
+            <ol className='mt-5 flex justify-between text-sm'>
+              {steps.map((step) => (
+                <li
+                  key={step.label}
+                  className={
+                    step.active
+                      ? 'font-medium text-white'
+                      : step.done
+                        ? 'text-white/70'
+                        : 'text-white/50'
+                  }
+                >
+                  {step.label}
+                </li>
+              ))}
+            </ol>
+            <p className='mt-6 text-sm text-white/60'>{loadingMessage}</p>
           </div>
         </div>
       </PageLayout>
@@ -2459,63 +2430,35 @@ function PlayPageClient() {
   if (error) {
     return (
       <PageLayout activePath='/play'>
-        <div className='flex items-center justify-center min-h-screen bg-transparent'>
-          <div className='text-center max-w-md mx-auto px-6'>
-            {/* 错误图标 */}
-            <div className='relative mb-8'>
-              <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-red-500 to-orange-500 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
-                <div className='text-white text-4xl'>😵</div>
-                {/* 脉冲效果 */}
-                <div className='absolute -inset-2 bg-gradient-to-r from-red-500 to-orange-500 rounded-2xl opacity-20 animate-pulse'></div>
-              </div>
-
-              {/* 浮动错误粒子 */}
-              <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
-                <div className='absolute top-2 left-2 w-2 h-2 bg-red-400 rounded-full animate-bounce'></div>
-                <div
-                  className='absolute top-4 right-4 w-1.5 h-1.5 bg-orange-400 rounded-full animate-bounce'
-                  style={{ animationDelay: '0.5s' }}
-                ></div>
-                <div
-                  className='absolute bottom-3 left-6 w-1 h-1 bg-yellow-400 rounded-full animate-bounce'
-                  style={{ animationDelay: '1s' }}
-                ></div>
-              </div>
-            </div>
-
-            {/* 错误信息 */}
-            <div className='space-y-4 mb-8'>
-              <h2 className='text-2xl font-bold text-gray-800 dark:text-gray-200'>
-                哎呀，出现了一些问题
-              </h2>
-              <div className='bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4'>
-                <p className='text-red-600 dark:text-red-400 font-medium'>
-                  {error}
-                </p>
-              </div>
-              <p className='text-sm text-gray-500 dark:text-gray-400'>
-                请检查网络连接或尝试刷新页面
-              </p>
-            </div>
-
-            {/* 操作按钮 */}
-            <div className='space-y-3'>
+        <div className='flex min-h-[70vh] items-center justify-center px-6'>
+          <div className='w-full max-w-md text-center'>
+            <h2 className='text-2xl font-semibold text-white'>
+              {videoTitle ? `没能播放「${videoTitle}」` : '没能开始播放'}
+            </h2>
+            <p className='mt-3 text-[15px] leading-relaxed text-white/70'>
+              {error}
+            </p>
+            <p className='mt-2 text-sm text-white/50'>
+              检查网络后重试，或者换个片名搜索。
+            </p>
+            <div className='mt-8 flex flex-col gap-3 sm:flex-row sm:justify-center'>
               <button
+                type='button'
                 onClick={() =>
                   videoTitle
                     ? router.push(`/search?q=${encodeURIComponent(videoTitle)}`)
                     : router.back()
                 }
-                className='w-full px-6 py-3 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-xl font-medium hover:from-green-600 hover:to-emerald-700 transform hover:scale-105 transition-all duration-200 shadow-lg hover:shadow-xl'
+                className='inline-flex h-11 items-center justify-center rounded-lg bg-accent px-6 text-[15px] font-semibold text-accent-fg transition-colors hover:bg-white'
               >
-                {videoTitle ? '🔍 返回搜索' : '← 返回上页'}
+                {videoTitle ? '去搜索' : '返回上一页'}
               </button>
-
               <button
+                type='button'
                 onClick={() => window.location.reload()}
-                className='w-full px-6 py-3 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl font-medium hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors duration-200'
+                className='inline-flex h-11 items-center justify-center rounded-lg bg-white/10 px-6 text-[15px] text-white transition-colors hover:bg-white/15'
               >
-                🔄 重新尝试
+                重新加载
               </button>
             </div>
           </div>
@@ -2524,334 +2467,218 @@ function PlayPageClient() {
     );
   }
 
+  const episodeLabel =
+    totalEpisodes > 1
+      ? detail?.episodes_titles?.[currentEpisodeIndex] ||
+        `第 ${currentEpisodeIndex + 1} 集`
+      : '';
+  const displayYear = detail?.year || videoYear;
+  const metaParts = [
+    displayYear && displayYear !== 'unknown' ? displayYear : '',
+    detail?.type_name,
+    detail?.class,
+    totalEpisodes > 1 ? `共 ${totalEpisodes} 集` : '',
+    detail?.source_name,
+  ].filter(Boolean);
+
   return (
     <PageLayout activePath='/play'>
-      <div className='flex flex-col gap-3 py-4 px-5 lg:px-[3rem] 2xl:px-20'>
-        {/* 第一行：影片标题 */}
-        <div className='py-1'>
-          <h1 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
-            {videoTitle || '影片标题'}
-            {totalEpisodes > 1 && (
-              <span className='text-gray-500 dark:text-gray-400'>
-                {` > ${detail?.episodes_titles?.[currentEpisodeIndex] || `第 ${currentEpisodeIndex + 1} 集`}`}
-              </span>
-            )}
-          </h1>
-        </div>
-        {/* 第二行：播放器和选集 */}
-        <div className='space-y-2'>
-          {/* 折叠控制 - 仅在 lg 及以上屏幕显示 */}
-          <div className='hidden lg:flex justify-end'>
-            <button
-              onClick={() =>
-                setIsEpisodeSelectorCollapsed(!isEpisodeSelectorCollapsed)
-              }
-              className='group relative flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-white/80 hover:bg-white dark:bg-gray-800/80 dark:hover:bg-gray-800 backdrop-blur-sm border border-gray-200/50 dark:border-gray-700/50 shadow-sm hover:shadow-md transition-all duration-200'
-              title={
-                isEpisodeSelectorCollapsed ? '显示选集面板' : '隐藏选集面板'
-              }
-            >
-              <svg
-                className={`w-3.5 h-3.5 text-gray-500 dark:text-gray-400 transition-transform duration-200 ${isEpisodeSelectorCollapsed ? 'rotate-180' : 'rotate-0'
-                  }`}
-                fill='none'
-                stroke='currentColor'
-                viewBox='0 0 24 24'
-              >
-                <path
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                  strokeWidth='2'
-                  d='M9 5l7 7-7 7'
-                />
-              </svg>
-              <span className='text-xs font-medium text-gray-600 dark:text-gray-300'>
-                {isEpisodeSelectorCollapsed ? '显示' : '隐藏'}
-              </span>
+      <div className='mx-auto w-full max-w-[1680px] md:px-8 md:pt-6 lg:px-12'>
+        <div className='flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8'>
+          {/* 左侧：播放器和影片信息 */}
+          <div className='flex min-w-0 flex-1 flex-col gap-5'>
+            <div className='relative aspect-video w-full overflow-hidden bg-black md:rounded-xl'>
+              <div ref={artRef} className='h-full w-full' />
 
-              {/* 精致的状态指示点 */}
-              <div
-                className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full transition-all duration-200 ${isEpisodeSelectorCollapsed
-                  ? 'bg-orange-400 animate-pulse'
-                  : 'bg-green-400'
-                  }`}
-              ></div>
-            </button>
-          </div>
-
-          <div
-            className={`grid gap-4 lg:h-[500px] xl:h-[650px] 2xl:h-[750px] transition-all duration-300 ease-in-out ${isEpisodeSelectorCollapsed
-              ? 'grid-cols-1'
-              : 'grid-cols-1 md:grid-cols-4'
-              }`}
-          >
-            {/* 播放器 */}
-            <div
-              className={`h-full transition-all duration-300 ease-in-out rounded-xl border border-white/0 dark:border-white/30 ${isEpisodeSelectorCollapsed ? 'col-span-1' : 'md:col-span-3'
-                }`}
-            >
-              <div className='relative w-full h-[300px] lg:h-full'>
+              {/* 起播和换源时的加载蒙层 */}
+              {isVideoLoading && (
                 <div
-                  ref={artRef}
-                  className='bg-black w-full h-full rounded-xl overflow-hidden shadow-lg'
-                ></div>
-
-                {/* 换源加载蒙层 */}
-                {isVideoLoading && (
-                  <div className='absolute inset-0 bg-black/85 backdrop-blur-sm rounded-xl flex items-center justify-center z-[500] transition-all duration-300'>
-                    <div className='text-center max-w-md mx-auto px-6'>
-                      {/* 动画影院图标 */}
-                      <div className='relative mb-8'>
-                        <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-green-500 to-emerald-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
-                          <div className='text-white text-4xl'>🎬</div>
-                          {/* 旋转光环 */}
-                          <div className='absolute -inset-2 bg-gradient-to-r from-green-500 to-emerald-600 rounded-2xl opacity-20 animate-spin'></div>
-                        </div>
-
-                        {/* 浮动粒子效果 */}
-                        <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
-                          <div className='absolute top-2 left-2 w-2 h-2 bg-green-400 rounded-full animate-bounce'></div>
-                          <div
-                            className='absolute top-4 right-4 w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce'
-                            style={{ animationDelay: '0.5s' }}
-                          ></div>
-                          <div
-                            className='absolute bottom-3 left-6 w-1 h-1 bg-lime-400 rounded-full animate-bounce'
-                            style={{ animationDelay: '1s' }}
-                          ></div>
-                        </div>
-                      </div>
-
-                      {/* 换源消息 */}
-                      <div className='space-y-2'>
-                        <p className='text-xl font-semibold text-white animate-pulse'>
-                          {videoLoadingMessage ||
-                            (videoLoadingStage === 'sourceChanging'
-                              ? '🔄 切换播放源...'
-                              : '🔄 视频加载中...')}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 播放失败非阻塞提示蒙层（保留右侧选集/换源可点击） */}
-                {!isVideoLoading && playbackError && (
-                  <div className='absolute inset-0 bg-black/85 backdrop-blur-sm rounded-xl flex items-center justify-center z-[500] px-6'>
-                    <div className='text-center max-w-md mx-auto space-y-4'>
-                      <div className='text-4xl'>⚠️</div>
-                      <p className='text-base font-medium text-white'>
-                        {playbackError}
-                      </p>
-                      <div className='flex flex-wrap items-center justify-center gap-3'>
-                        {availableSources.length > 1 && (
-                          <button
-                            onClick={() => {
-                              const nextCandidate = pickNextFailoverCandidate();
-                              if (nextCandidate) {
-                                autoFailoverCountRef.current = 0;
-                                switchToFailoverSource(nextCandidate);
-                              } else {
-                                const fallbackAlt = availableSources.find(
-                                  (s) =>
-                                    !(
-                                      s.source === currentSource &&
-                                      s.id === currentId
-                                    ) &&
-                                    s.episodes &&
-                                    s.episodes.length > 0
-                                );
-                                if (fallbackAlt) {
-                                  failedVideoUrlsRef.current.clear();
-                                  autoFailoverCountRef.current = 0;
-                                  switchToFailoverSource(fallbackAlt);
-                                }
-                              }
-                            }}
-                            className='px-4 py-2 bg-green-600 hover:bg-green-700 text-white text-sm font-medium rounded-lg transition-colors'
-                          >
-                            🔄 切换其他线路
-                          </button>
-                        )}
-                        <button
-                          onClick={() => {
-                            if (videoUrlRef.current) {
-                              failedVideoUrlsRef.current.delete(
-                                videoUrlRef.current
-                              );
-                            }
-                            autoFailoverCountRef.current = 0;
-                            setPlaybackError(null);
-                            setVideoLoadingMessage('');
-                            setVideoLoadingStage('initing');
-                            setIsVideoLoading(true);
-                            setPlaybackReloadNonce((n) => n + 1);
-                          }}
-                          className='px-4 py-2 bg-white/15 hover:bg-white/25 text-white text-sm font-medium rounded-lg transition-colors'
-                        >
-                          ↻ 重试当前源
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* 选集和换源 - 在移动端始终显示，在 lg 及以上可折叠 */}
-            <div
-              className={`h-[300px] lg:h-full md:overflow-hidden transition-all duration-300 ease-in-out ${isEpisodeSelectorCollapsed
-                ? 'md:col-span-1 lg:hidden lg:opacity-0 lg:scale-95'
-                : 'md:col-span-1 lg:opacity-100 lg:scale-100'
-                }`}
-            >
-              <EpisodeSelector
-                totalEpisodes={totalEpisodes}
-                episodes_titles={detail?.episodes_titles || []}
-                value={currentEpisodeIndex + 1}
-                onChange={handleEpisodeChange}
-                onSourceChange={handleSourceChange}
-                currentSource={currentSource}
-                currentId={currentId}
-                videoTitle={searchTitle || videoTitle}
-                availableSources={availableSources}
-                sourceSearchLoading={sourceSearchLoading}
-                sourceSearchError={sourceSearchError}
-                precomputedVideoInfo={precomputedVideoInfo}
-                isVideoLoading={isVideoLoading}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* 详情展示 */}
-        <div className='grid grid-cols-1 md:grid-cols-4 gap-4'>
-          {/* 文字区 */}
-          <div className='md:col-span-3'>
-            <div className='p-6 flex flex-col min-h-0'>
-              {/* 标题 */}
-              <h1 className='text-3xl font-bold mb-2 tracking-wide flex items-center flex-shrink-0 text-center md:text-left w-full'>
-                {videoTitle || '影片标题'}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleToggleFavorite();
-                  }}
-                  className='ml-3 flex-shrink-0 hover:opacity-80 transition-opacity'
+                  className='absolute inset-0 z-[500] flex flex-col items-center justify-center gap-4 bg-black/80 px-6 text-center'
+                  role='status'
+                  aria-live='polite'
                 >
-                  <FavoriteIcon filled={favorited} />
-                </button>
-              </h1>
-
-              {/* 关键信息行 */}
-              <div className='flex flex-wrap items-center gap-3 text-base mb-4 opacity-80 flex-shrink-0'>
-                {detail?.class && (
-                  <span className='text-green-600 font-semibold'>
-                    {detail.class}
-                  </span>
-                )}
-                {(detail?.year || videoYear) && (
-                  <span>{detail?.year || videoYear}</span>
-                )}
-                {detail?.source_name && (
-                  <span className='border border-gray-500/60 px-2 py-[1px] rounded'>
-                    {detail.source_name}
-                  </span>
-                )}
-                {detail?.type_name && <span>{detail.type_name}</span>}
-              </div>
-              {/* 剧情简介 */}
-              {detail?.desc && (
-                <div
-                  className='mt-0 text-base leading-relaxed opacity-90 overflow-y-auto pr-2 flex-1 min-h-0 scrollbar-hide'
-                  style={{ whiteSpace: 'pre-line' }}
-                >
-                  {detail.desc}
+                  <div
+                    className='h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-white'
+                    aria-hidden='true'
+                  />
+                  <p className='text-sm text-white/80'>
+                    {videoLoadingMessage ||
+                      (videoLoadingStage === 'sourceChanging'
+                        ? '正在切换线路…'
+                        : '正在加载视频…')}
+                  </p>
                 </div>
+              )}
+
+              {/* 播放失败提示（不挡住选集和线路面板） */}
+              {!isVideoLoading && playbackError && (
+                <div className='absolute inset-0 z-[500] flex items-center justify-center bg-black/85 px-6'>
+                  <div className='mx-auto max-w-md space-y-5 text-center'>
+                    <p className='text-[15px] font-medium leading-relaxed text-white'>
+                      {playbackError}
+                    </p>
+                    <div className='flex flex-wrap items-center justify-center gap-3'>
+                      {availableSources.length > 1 && (
+                        <button
+                          type='button'
+                          onClick={() => {
+                            const nextCandidate = pickNextFailoverCandidate();
+                            if (nextCandidate) {
+                              autoFailoverCountRef.current = 0;
+                              switchToFailoverSource(nextCandidate);
+                            } else {
+                              const fallbackAlt = availableSources.find(
+                                (s) =>
+                                  !(
+                                    s.source === currentSource &&
+                                    s.id === currentId
+                                  ) &&
+                                  s.episodes &&
+                                  s.episodes.length > 0
+                              );
+                              if (fallbackAlt) {
+                                failedVideoUrlsRef.current.clear();
+                                autoFailoverCountRef.current = 0;
+                                switchToFailoverSource(fallbackAlt);
+                              }
+                            }
+                          }}
+                          className='inline-flex h-10 items-center rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg transition-colors hover:bg-white'
+                        >
+                          换一条线路
+                        </button>
+                      )}
+                      <button
+                        type='button'
+                        onClick={() => {
+                          if (videoUrlRef.current) {
+                            failedVideoUrlsRef.current.delete(
+                              videoUrlRef.current
+                            );
+                          }
+                          autoFailoverCountRef.current = 0;
+                          setPlaybackError(null);
+                          setVideoLoadingMessage('');
+                          setVideoLoadingStage('initing');
+                          setIsVideoLoading(true);
+                          setPlaybackReloadNonce((n) => n + 1);
+                        }}
+                        className='inline-flex h-10 items-center rounded-lg bg-white/15 px-4 text-sm font-medium text-white transition-colors hover:bg-white/25'
+                      >
+                        重试当前线路
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 标题和信息 */}
+            <div className='flex flex-col gap-3 px-4 md:px-0'>
+              <div className='flex flex-wrap items-start justify-between gap-4'>
+                <div className='min-w-0'>
+                  <h1 className='text-2xl font-bold tracking-wide text-white md:text-[32px] md:leading-tight'>
+                    {videoTitle || '影片标题'}
+                    {episodeLabel && (
+                      <span className='ml-3 align-middle text-base font-medium tracking-normal text-white/60 md:text-xl'>
+                        {episodeLabel}
+                      </span>
+                    )}
+                  </h1>
+                  {metaParts.length > 0 && (
+                    <div className='mt-2 text-sm text-white/60'>
+                      {metaParts.join(' · ')}
+                    </div>
+                  )}
+                </div>
+                <div className='flex shrink-0 gap-2.5'>
+                  <button
+                    type='button'
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleFavorite();
+                    }}
+                    aria-pressed={favorited}
+                    className='inline-flex h-10 items-center gap-2 rounded-lg bg-white/10 px-4 text-sm text-white transition-colors hover:bg-white/15'
+                  >
+                    <Heart
+                      className={`h-4 w-4 ${favorited ? 'fill-white' : ''}`}
+                      aria-hidden='true'
+                    />
+                    {favorited ? '已收藏' : '收藏'}
+                  </button>
+                  {videoDoubanId !== 0 && (
+                    <a
+                      href={`https://movie.douban.com/subject/${videoDoubanId.toString()}`}
+                      target='_blank'
+                      rel='noopener noreferrer'
+                      className='inline-flex h-10 items-center gap-1.5 rounded-lg bg-white/10 px-4 text-sm text-white transition-colors hover:bg-white/15'
+                    >
+                      豆瓣
+                      <ArrowUpRight className='h-4 w-4' aria-hidden='true' />
+                    </a>
+                  )}
+                  <button
+                    type='button'
+                    onClick={() =>
+                      setIsEpisodeSelectorCollapsed(!isEpisodeSelectorCollapsed)
+                    }
+                    aria-label={
+                      isEpisodeSelectorCollapsed ? '显示选集面板' : '隐藏选集面板'
+                    }
+                    title={
+                      isEpisodeSelectorCollapsed ? '显示选集面板' : '隐藏选集面板'
+                    }
+                    className='hidden h-10 w-10 place-items-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/15 lg:grid'
+                  >
+                    {isEpisodeSelectorCollapsed ? (
+                      <PanelRightOpen className='h-4 w-4' aria-hidden='true' />
+                    ) : (
+                      <PanelRightClose className='h-4 w-4' aria-hidden='true' />
+                    )}
+                  </button>
+                </div>
+              </div>
+              {detail?.desc && (
+                <p className='max-w-3xl whitespace-pre-line text-[15px] leading-7 text-white/70'>
+                  {detail.desc}
+                </p>
               )}
             </div>
           </div>
 
-          {/* 封面展示 */}
-          <div className='hidden md:block md:col-span-1 md:order-first'>
-            <div className='pl-0 py-4 pr-6'>
-              <div className='relative bg-gray-300 dark:bg-gray-700 aspect-[2/3] flex items-center justify-center rounded-xl overflow-hidden'>
-                {videoCover ? (
-                  <>
-                    <img
-                      src={processImageUrl(videoCover)}
-                      alt={videoTitle}
-                      className='w-full h-full object-cover'
-                    />
-
-                    {/* 豆瓣链接按钮 */}
-                    {videoDoubanId !== 0 && (
-                      <a
-                        href={`https://movie.douban.com/subject/${videoDoubanId.toString()}`}
-                        target='_blank'
-                        rel='noopener noreferrer'
-                        className='absolute top-3 left-3'
-                      >
-                        <div className='bg-green-500 text-white text-xs font-bold w-8 h-8 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'>
-                          <svg
-                            width='16'
-                            height='16'
-                            viewBox='0 0 24 24'
-                            fill='none'
-                            stroke='currentColor'
-                            strokeWidth='2'
-                            strokeLinecap='round'
-                            strokeLinejoin='round'
-                          >
-                            <path d='M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71'></path>
-                            <path d='M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'></path>
-                          </svg>
-                        </div>
-                      </a>
-                    )}
-                  </>
-                ) : (
-                  <span className='text-gray-600 dark:text-gray-400'>
-                    封面图片
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
+          {/* 右侧：选集和线路，桌面端跟随滚动 */}
+          <aside
+            aria-label='选集与线路'
+            className={`w-full px-4 md:px-0 lg:sticky lg:top-24 lg:h-[calc(100vh-8rem)] lg:w-[360px] lg:shrink-0 xl:w-[400px] ${
+              isEpisodeSelectorCollapsed ? 'lg:hidden' : ''
+            }`}
+          >
+            <EpisodeSelector
+              totalEpisodes={totalEpisodes}
+              episodes_titles={detail?.episodes_titles || []}
+              value={currentEpisodeIndex + 1}
+              onChange={handleEpisodeChange}
+              onSourceChange={handleSourceChange}
+              currentSource={currentSource}
+              currentId={currentId}
+              videoTitle={searchTitle || videoTitle}
+              availableSources={availableSources}
+              sourceSearchLoading={sourceSearchLoading}
+              sourceSearchError={sourceSearchError}
+              precomputedVideoInfo={precomputedVideoInfo}
+              isVideoLoading={isVideoLoading}
+            />
+          </aside>
         </div>
       </div>
     </PageLayout>
   );
 }
 
-// FavoriteIcon 组件
-const FavoriteIcon = ({ filled }: { filled: boolean }) => {
-  if (filled) {
-    return (
-      <svg
-        className='h-7 w-7'
-        viewBox='0 0 24 24'
-        xmlns='http://www.w3.org/2000/svg'
-      >
-        <path
-          d='M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z'
-          fill='#ef4444' /* Tailwind red-500 */
-          stroke='#ef4444'
-          strokeWidth='2'
-          strokeLinecap='round'
-          strokeLinejoin='round'
-        />
-      </svg>
-    );
-  }
-  return (
-    <Heart className='h-7 w-7 stroke-[1] text-gray-600 dark:text-gray-300' />
-  );
-};
-
 export default function PlayPage() {
   return (
-    <Suspense fallback={<div>Loading...</div>}>
+    <Suspense fallback={<div className='min-h-screen bg-canvas' />}>
       <PlayPageClient />
     </Suspense>
   );

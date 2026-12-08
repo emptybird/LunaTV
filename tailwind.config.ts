@@ -1,4 +1,5 @@
 import type { Config } from 'tailwindcss';
+import colors from 'tailwindcss/colors';
 import defaultTheme from 'tailwindcss/defaultTheme';
 
 const config: Config = {
@@ -32,6 +33,20 @@ const config: Config = {
           900: '#0c4a6e',
         },
         dark: '#222222',
+        // 只保留深色主题：灰色用不带蓝调的中性灰，和底色一致
+        gray: {
+          ...colors.neutral,
+          500: '#7d7d7d',
+        },
+        // 页面底色
+        canvas: '#0A0A0B',
+        // 浮起的面板（菜单、弹层）
+        surface: '#141416',
+        // 强调色：白色，上面的文字用底色
+        accent: {
+          DEFAULT: '#F2F2F2',
+          fg: '#0A0A0B',
+        },
       },
       keyframes: {
         flicker: {

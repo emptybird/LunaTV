@@ -376,15 +376,15 @@ function SourcesPageClient() {
 
   return (
     <PageLayout activePath='/sources'>
-      <div className='px-4 sm:px-10 py-4 sm:py-8 overflow-visible'>
+      <div className='px-4 pt-6 md:px-12 md:pt-10 overflow-visible'>
         {/* 页面标题与过滤提示 */}
         <div className='mb-6 sm:mb-8 space-y-4 sm:space-y-6'>
           <div className='flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2'>
             <div>
-              <h1 className='text-2xl sm:text-3xl font-bold text-gray-800 mb-1 sm:mb-2 dark:text-gray-200'>
+              <h1 className='mb-1 text-2xl font-bold text-white sm:mb-2 sm:text-3xl'>
                 源片库
               </h1>
-              <p className='text-sm sm:text-base text-gray-600 dark:text-gray-400'>
+              <p className='text-sm text-white/60 sm:text-base'>
                 直接按已导入的视频源和站内分类浏览片单，点击即可播放
               </p>
             </div>
@@ -409,12 +409,12 @@ function SourcesPageClient() {
 
           {/* 片源 & 分类选择器 */}
           {sourcesLoading ? (
-            <div className='bg-white/60 dark:bg-gray-800/40 rounded-2xl p-4 sm:p-6 border border-gray-200/30 dark:border-gray-700/30 backdrop-blur-sm space-y-3'>
-              <div className='h-8 w-3/4 rounded-full bg-gray-200/70 dark:bg-gray-700/70 animate-pulse' />
-              <div className='h-8 w-1/2 rounded-full bg-gray-200/70 dark:bg-gray-700/70 animate-pulse' />
+            <div className='rounded-xl border border-white/[0.06] bg-white/[0.03] p-4 sm:p-5 space-y-3'>
+              <div className='h-8 w-3/4 rounded-full bg-white/[0.06] animate-pulse' />
+              <div className='h-8 w-1/2 rounded-full bg-white/[0.06] animate-pulse' />
             </div>
           ) : sources.length > 0 ? (
-            <div className='bg-white/60 dark:bg-gray-800/40 rounded-2xl p-4 sm:p-6 border border-gray-200/30 dark:border-gray-700/30 backdrop-blur-sm'>
+            <div className='rounded-xl border border-white/[0.06] bg-white/[0.03] p-4 sm:p-5'>
               <SourceSelector
                 sources={sources}
                 selectedSource={selectedSource}
@@ -429,7 +429,7 @@ function SourcesPageClient() {
         </div>
 
         {/* 内容展示区域 */}
-        <div className='max-w-[95%] mx-auto mt-8 overflow-visible'>
+        <div className='mt-8 overflow-visible'>
           {/* 片源列表加载失败 */}
           {sourcesError && (
             <div className='flex flex-col items-center justify-center py-16 text-center space-y-3'>
@@ -439,7 +439,7 @@ function SourcesPageClient() {
               <button
                 type='button'
                 onClick={loadSources}
-                className='inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-green-600 text-white hover:bg-green-700 transition-colors'
+                className='inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-accent text-accent-fg hover:bg-white transition-colors'
               >
                 <RefreshCw className='w-4 h-4' />
                 重新加载
@@ -463,7 +463,7 @@ function SourcesPageClient() {
 
           {/* 首次加载骨架屏 */}
           {!sourcesLoading && !sourcesError && sources.length > 0 && loading && (
-            <div className='justify-start grid grid-cols-3 gap-x-2 gap-y-12 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-8 sm:gap-y-20'>
+            <div className='grid grid-cols-3 gap-x-3 gap-y-8 sm:grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] sm:gap-x-5 sm:gap-y-10'>
               {SKELETON_ITEMS.map((index) => (
                 <DoubanCardSkeleton key={index} />
               ))}
@@ -474,8 +474,8 @@ function SourcesPageClient() {
           {!loading && items.length > 0 && (
             <VirtualGrid
               items={items}
-              className='grid-cols-3 gap-x-2 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-8'
-              rowGapClass='pb-12 sm:pb-20'
+              className='grid-cols-3 gap-x-3 sm:grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] sm:gap-x-5'
+              rowGapClass='pb-8 sm:pb-10'
               estimateRowHeight={320}
               renderItem={(item) => (
                 <div key={`${item.source}-${item.id}`} className='w-full'>
@@ -505,7 +505,7 @@ function SourcesPageClient() {
               <button
                 type='button'
                 onClick={handleRetry}
-                className='inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-green-600 text-white hover:bg-green-700 transition-colors'
+                className='inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-accent text-accent-fg hover:bg-white transition-colors'
               >
                 <RefreshCw className='w-4 h-4' />
                 重试
@@ -563,7 +563,7 @@ function SourcesPageClient() {
             >
               {isLoadingMore ? (
                 <div className='flex items-center gap-2'>
-                  <div className='animate-spin rounded-full h-5 w-5 border-b-2 border-green-500' />
+                  <div className='animate-spin rounded-full h-5 w-5 border-2 border-white/20 border-t-white' />
                   <span className='text-sm text-gray-600 dark:text-gray-400'>
                     加载第 {page + 1} 页...
                   </span>
@@ -572,7 +572,7 @@ function SourcesPageClient() {
                 <button
                   type='button'
                   onClick={handleLoadMore}
-                  className='text-xs sm:text-sm text-gray-500 hover:text-green-600 dark:text-gray-400 dark:hover:text-green-400 transition-colors'
+                  className='text-xs sm:text-sm text-white/55 hover:text-white transition-colors'
                 >
                   已加载第 {page} / {pageCount} 页 · 点击或向下滚动加载更多
                 </button>

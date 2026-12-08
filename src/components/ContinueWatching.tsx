@@ -10,14 +10,30 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 
+import { POSTER_ITEM_CLASS, POSTER_ROW_CLASS } from '@/components/posterRow';
+import PosterSkeleton from '@/components/PosterSkeleton';
 import ScrollableRow from '@/components/ScrollableRow';
 import VideoCard from '@/components/VideoCard';
 
 interface ContinueWatchingProps {
   className?: string;
+  /** 区块标题 */
+  title?: string;
+  /** 跳过最近的几条（首页大图已经展示了最近一条） */
+  skip?: number;
+  /** 没有记录时显示空状态，而不是隐藏整个区块 */
+  showEmpty?: boolean;
+  /** 是否显示清空按钮 */
+  allowClear?: boolean;
 }
 
-export default function ContinueWatching({ className }: ContinueWatchingProps) {
+export default function ContinueWatching({
+  className = '',
+  title = '继续观看',
+  skip = 0,
+  showEmpty = false,
+  allowClear = true,
+}: ContinueWatchingProps) {
   const [playRecords, setPlayRecords] = useState<
     (PlayRecord & { key: string })[]
   >([]);
@@ -68,8 +84,10 @@ export default function ContinueWatching({ className }: ContinueWatchingProps) {
     return unsubscribe;
   }, []);
 
-  // 如果没有播放记录，则不渲染组件
-  if (!loading && playRecords.length === 0) {
+  const visibleRecords = playRecords.slice(skip);
+
+  // 没有记录时默认不渲染
+  if (!loading && visibleRecords.length === 0 && !showEmpty) {
     return null;
   }
 
@@ -85,70 +103,64 @@ export default function ContinueWatching({ className }: ContinueWatchingProps) {
     return { source, id };
   };
 
+  const handleClear = async () => {
+    if (!window.confirm('清空全部观看记录？清空后无法恢复。')) return;
+    await clearAllPlayRecords();
+    setPlayRecords([]);
+  };
+
   return (
-    <section className={`mb-8 ${className || ''}`}>
-      <div className='mb-4 flex items-center justify-between'>
-        <h2 className='text-xl font-bold text-gray-800 dark:text-gray-200'>
-          继续观看
+    <section className={className}>
+      <div className='mb-4 flex items-baseline justify-between gap-4 px-4 md:px-12'>
+        <h2 className='text-xl font-semibold text-white md:text-[22px]'>
+          {title}
         </h2>
-        {!loading && playRecords.length > 0 && (
+        {allowClear && !loading && playRecords.length > 0 && (
           <button
-            className='text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
-            onClick={async () => {
-              await clearAllPlayRecords();
-              setPlayRecords([]);
-            }}
+            type='button'
+            className='text-sm text-white/55 transition-colors hover:text-white'
+            onClick={handleClear}
           >
             清空
           </button>
         )}
       </div>
-      <ScrollableRow>
-        {loading
-          ? // 加载状态显示灰色占位数据
-            Array.from({ length: 6 }).map((_, index) => (
-              <div
-                key={index}
-                className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
-              >
-                <div className='relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-gray-200 animate-pulse dark:bg-gray-800'>
-                  <div className='absolute inset-0 bg-gray-300 dark:bg-gray-700'></div>
-                </div>
-                <div className='mt-2 h-4 bg-gray-200 rounded animate-pulse dark:bg-gray-800'></div>
-                <div className='mt-1 h-3 bg-gray-200 rounded animate-pulse dark:bg-gray-800'></div>
-              </div>
-            ))
-          : // 显示真实数据
-            playRecords.map((record) => {
-              const { source, id } = parseKey(record.key);
-              return (
-                <div
-                  key={record.key}
-                  className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
-                >
-                  <VideoCard
-                    id={id}
-                    title={record.title}
-                    poster={record.cover}
-                    year={record.year}
-                    source={source}
-                    source_name={record.source_name}
-                    progress={getProgress(record)}
-                    episodes={record.total_episodes}
-                    currentEpisode={record.index}
-                    query={record.search_title}
-                    from='playrecord'
-                    onDelete={() =>
-                      setPlayRecords((prev) =>
-                        prev.filter((r) => r.key !== record.key)
-                      )
-                    }
-                    type={record.total_episodes > 1 ? 'tv' : ''}
-                  />
-                </div>
-              );
-            })}
-      </ScrollableRow>
+      {!loading && visibleRecords.length === 0 ? (
+        <p className='px-4 text-sm text-white/50 md:px-12'>还没有观看记录。</p>
+      ) : (
+        <ScrollableRow className={POSTER_ROW_CLASS}>
+          {loading
+            ? Array.from({ length: 6 }).map((_, index) => (
+                <PosterSkeleton key={index} className={POSTER_ITEM_CLASS} />
+              ))
+            : visibleRecords.map((record) => {
+                const { source, id } = parseKey(record.key);
+                return (
+                  <div key={record.key} className={POSTER_ITEM_CLASS}>
+                    <VideoCard
+                      id={id}
+                      title={record.title}
+                      poster={record.cover}
+                      year={record.year}
+                      source={source}
+                      source_name={record.source_name}
+                      progress={getProgress(record)}
+                      episodes={record.total_episodes}
+                      currentEpisode={record.index}
+                      query={record.search_title}
+                      from='playrecord'
+                      onDelete={() =>
+                        setPlayRecords((prev) =>
+                          prev.filter((r) => r.key !== record.key)
+                        )
+                      }
+                      type={record.total_episodes > 1 ? 'tv' : ''}
+                    />
+                  </div>
+                );
+              })}
+        </ScrollableRow>
+      )}
     </section>
   );
 }
