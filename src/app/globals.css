@@ -19,6 +19,11 @@
   color-scheme: dark;
 }
 
+/*
+ * 页面在 body 里滚动，body 高度必须等于可视区域。
+ * 不要给 body 加 100vh（min-h-screen）：手机浏览器的 100vh 按收起地址栏后的高度算，
+ * 地址栏展开时 body 底部会多出一截落到屏幕外，最后一行内容被底部导航挡住。
+ */
 html,
 body {
   height: 100%;

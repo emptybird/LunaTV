@@ -48,23 +48,24 @@ const getTodayWeekday = () =>
 const isValidYear = (year?: string) =>
   Boolean(year && year !== 'unknown' && year.trim() !== '');
 
-// 大图下方三层渐变：左侧压暗放文字，底部融进页面底色
-const HERO_SHADE =
-  'linear-gradient(90deg, rgba(10,10,11,0.96) 0%, rgba(10,10,11,0.72) 38%, rgba(10,10,11,0.3) 100%), linear-gradient(0deg, #0A0A0B 0%, rgba(10,10,11,0) 42%), linear-gradient(180deg, rgba(10,10,11,0.6) 0%, rgba(10,10,11,0) 22%)';
+// 桌面端：左侧压暗放文字，右侧露出画面，底部融进页面底色，顶部给导航留一层暗边
+const HERO_SHADE_DESKTOP =
+  'linear-gradient(90deg, rgba(10,10,11,0.94) 0%, rgba(10,10,11,0.72) 32%, rgba(10,10,11,0.12) 64%, rgba(10,10,11,0) 80%), linear-gradient(0deg, #0A0A0B 0%, rgba(10,10,11,0) 38%), linear-gradient(180deg, rgba(10,10,11,0.55) 0%, rgba(10,10,11,0) 18%)';
+// 手机端：文字在下半部分，从底部往上压暗
+const HERO_SHADE_MOBILE =
+  'linear-gradient(0deg, #0A0A0B 0%, rgba(10,10,11,0.9) 34%, rgba(10,10,11,0.5) 56%, rgba(10,10,11,0) 80%), linear-gradient(180deg, rgba(10,10,11,0.6) 0%, rgba(10,10,11,0) 20%)';
 
 const PRIMARY_BUTTON =
   'inline-flex h-12 items-center gap-2.5 rounded-lg bg-accent px-6 text-base font-semibold text-accent-fg transition-colors hover:bg-white';
 const SECONDARY_BUTTON =
   'inline-flex h-12 items-center gap-2 rounded-lg bg-white/[0.14] px-5 text-base font-medium text-white backdrop-blur transition-colors hover:bg-white/20';
 
-/** 大图框架：海报模糊后只留颜色做背景，右侧放清晰海报 */
+/** 大图框架：海报居中裁切铺满整块，高斯模糊后做背景 */
 function HeroFrame({
   cover,
-  title,
   children,
 }: {
   cover?: string;
-  title: string;
   children: ReactNode;
 }) {
   const image = cover ? processImageUrl(cover) : '';
@@ -72,31 +73,30 @@ function HeroFrame({
   return (
     <section className='relative isolate overflow-hidden'>
       {image && (
-        <img
-          src={image}
-          alt=''
-          aria-hidden='true'
-          referrerPolicy='no-referrer'
-          className='absolute inset-0 -z-20 h-full w-full scale-125 object-cover opacity-60 blur-3xl saturate-150'
-        />
+        // 图片四周多出 3rem 再模糊，模糊后发虚的边缘落在可视区外
+        <div aria-hidden='true' className='absolute -inset-12 -z-20'>
+          <img
+            src={image}
+            alt=''
+            referrerPolicy='no-referrer'
+            className='h-full w-full object-cover object-center blur-[10px] md:blur-[20px]'
+          />
+        </div>
       )}
       <div
         aria-hidden='true'
-        className='absolute inset-0 -z-10'
-        style={{ background: HERO_SHADE }}
+        className='absolute inset-0 -z-10 md:hidden'
+        style={{ background: HERO_SHADE_MOBILE }}
       />
-      <div className='flex min-h-[460px] items-end gap-10 px-4 pb-10 pt-[calc(4.5rem_+_env(safe-area-inset-top))] md:min-h-[600px] md:px-12 md:pb-14 md:pt-28'>
+      <div
+        aria-hidden='true'
+        className='absolute inset-0 -z-10 hidden md:block'
+        style={{ background: HERO_SHADE_DESKTOP }}
+      />
+      <div className='flex min-h-[460px] items-end px-4 pb-10 pt-[calc(4.5rem_+_env(safe-area-inset-top))] md:min-h-[600px] md:px-12 md:pb-14 md:pt-28'>
         <div className='flex min-w-0 max-w-[620px] flex-1 flex-col gap-4'>
           {children}
         </div>
-        {image && (
-          <img
-            src={image}
-            alt={title}
-            referrerPolicy='no-referrer'
-            className='ml-auto hidden aspect-[2/3] w-[200px] shrink-0 rounded-xl object-cover shadow-2xl shadow-black/60 ring-1 ring-white/10 md:block lg:w-[232px]'
-          />
-        )}
       </div>
     </section>
   );
@@ -190,7 +190,7 @@ function ContinueHero({ record }: { record: RecordWithKey }) {
     .join(' · ');
 
   return (
-    <HeroFrame cover={record.cover} title={record.title}>
+    <HeroFrame cover={record.cover}>
       <HeroTitle label='继续观看' title={record.title} />
       <div className='text-sm text-white/65'>{meta}</div>
       {record.total_time > 0 && (
@@ -250,7 +250,7 @@ function FeaturedHero({
     .join(' · ');
 
   return (
-    <HeroFrame cover={item.poster} title={item.title}>
+    <HeroFrame cover={item.poster}>
       <HeroTitle label={label} title={item.title} />
       {meta && <div className='text-sm text-white/65'>{meta}</div>}
       <div className='mt-2 flex flex-wrap gap-3'>

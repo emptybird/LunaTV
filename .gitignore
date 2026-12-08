@@ -55,3 +55,6 @@ public/workbox-*.js.map
 /dist/
 .vinext/
 .cloudflare/
+
+# Claude 发送给用户的文件
+Claude outputs/

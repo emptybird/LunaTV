@@ -674,37 +674,39 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
 
           {/* 悬停操作（桌面端） */}
           {config.showPlayButton && (
-            <div className='pointer-events-none absolute inset-x-0 bottom-0 hidden items-center gap-2 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-2.5 pt-14 opacity-0 transition-all duration-200 sm:flex sm:translate-y-1 sm:group-hover:pointer-events-auto sm:group-hover:translate-y-0 sm:group-hover:opacity-100'>
-              <span className='inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[13px] font-semibold text-accent-fg'>
+            <div className='pointer-events-none absolute inset-x-0 bottom-0 hidden items-center justify-between gap-2 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-2.5 pt-14 opacity-0 transition-all duration-200 sm:flex sm:translate-y-1 sm:group-hover:pointer-events-auto sm:group-hover:translate-y-0 sm:group-hover:opacity-100'>
+              {/* 按钮不参与压缩，文字不换行；三个按钮在 10.5rem 宽的卡片里刚好放下 */}
+              <span className='inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-accent px-2.5 text-[13px] font-semibold text-accent-fg'>
                 <Play className='h-3 w-3' fill='currentColor' aria-hidden='true' />
                 {origin === 'live' ? '观看' : '播放'}
               </span>
-              <span className='flex-1' />
-              {config.showHeart && from !== 'search' && (
-                <button
-                  type='button'
-                  data-button='true'
-                  aria-label={favorited ? '取消收藏' : '收藏'}
-                  onClick={handleToggleFavorite}
-                  className='grid h-8 w-8 place-items-center rounded-lg bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/25'
-                >
-                  <Heart
-                    className={`h-4 w-4 ${favorited ? 'fill-white' : ''}`}
-                    aria-hidden='true'
-                  />
-                </button>
-              )}
-              {config.showCheckCircle && (
-                <button
-                  type='button'
-                  data-button='true'
-                  aria-label='删除观看记录'
-                  onClick={handleDeleteRecord}
-                  className='grid h-8 w-8 place-items-center rounded-lg bg-white/15 text-white backdrop-blur transition-colors hover:bg-red-500/80'
-                >
-                  <Trash2 className='h-4 w-4' aria-hidden='true' />
-                </button>
-              )}
+              <div className='flex shrink-0 items-center gap-1.5'>
+                {config.showHeart && from !== 'search' && (
+                  <button
+                    type='button'
+                    data-button='true'
+                    aria-label={favorited ? '取消收藏' : '收藏'}
+                    onClick={handleToggleFavorite}
+                    className='grid h-8 w-8 place-items-center rounded-lg bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/25'
+                  >
+                    <Heart
+                      className={`h-4 w-4 ${favorited ? 'fill-white' : ''}`}
+                      aria-hidden='true'
+                    />
+                  </button>
+                )}
+                {config.showCheckCircle && (
+                  <button
+                    type='button'
+                    data-button='true'
+                    aria-label='删除观看记录'
+                    onClick={handleDeleteRecord}
+                    className='grid h-8 w-8 place-items-center rounded-lg bg-white/15 text-white backdrop-blur transition-colors hover:bg-red-500/80'
+                  >
+                    <Trash2 className='h-4 w-4' aria-hidden='true' />
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

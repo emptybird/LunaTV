@@ -20,7 +20,7 @@ const PageLayout = ({
   const isLibrary = isLibraryPath(activePath);
 
   return (
-    <div className='min-h-screen w-full'>
+    <div className='min-h-full w-full'>
       <TopNav
         activePath={activePath}
         overlay={overlayHeader}
@@ -35,7 +35,7 @@ const PageLayout = ({
         } ${
           isPlayer
             ? 'pb-10'
-            : 'pb-[calc(4.5rem_+_env(safe-area-inset-bottom))] md:pb-16'
+            : 'pb-[calc(5rem_+_env(safe-area-inset-bottom))] md:pb-16'
         }`}
       >
         {isLibrary && <LibraryTabs activePath={activePath} />}

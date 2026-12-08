@@ -113,7 +113,7 @@ export default async function RootLayout({
         />
       </head>
       <body
-        className={`${inter.className} min-h-screen bg-canvas text-white/90 antialiased`}
+        className={`${inter.className} bg-canvas text-white/90 antialiased`}
       >
         <SiteProvider siteName={siteName}>
           {children}

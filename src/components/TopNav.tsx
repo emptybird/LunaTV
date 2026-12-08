@@ -94,7 +94,7 @@ export default function TopNav({
       className={`fixed inset-x-0 top-0 z-[900] pt-[env(safe-area-inset-top)] transition-colors duration-200 ${
         solid
           ? 'border-b border-white/[0.06] bg-canvas/85 backdrop-blur-xl'
-          : 'border-b border-transparent bg-gradient-to-b from-black/60 to-transparent'
+          : 'border-b border-transparent bg-gradient-to-b from-black/60 to-transparent bg-origin-border'
       }`}
     >
       {/* 桌面 */}
