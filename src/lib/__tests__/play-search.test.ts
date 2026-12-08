@@ -239,11 +239,16 @@ describe('downstream V1 search and detail optimizations', () => {
     const parent = new AbortController();
     global.fetch = jest.fn().mockImplementation((_url, init?: RequestInit) => {
       return new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => {
+        const rejectAbort = () => {
           const err = new Error('The operation was aborted');
           err.name = 'AbortError';
           reject(err);
-        });
+        };
+        if (init?.signal?.aborted) {
+          rejectAbort();
+          return;
+        }
+        init?.signal?.addEventListener('abort', rejectAbort);
       });
     }) as unknown as typeof fetch;
 
@@ -252,6 +257,8 @@ describe('downstream V1 search and detail optimizations', () => {
       pageTimeoutMs: 5000,
       signal: parent.signal,
     });
+    // 等待异步缓存查询完成后再模拟客户端断开，确保真实中止在途 fetch
+    await Promise.resolve();
     parent.abort();
     const results = await pending;
 

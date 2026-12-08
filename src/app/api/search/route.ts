@@ -8,9 +8,16 @@ import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import {
   createLinkedAbortController,
+  parseShardParams,
   PLAY_SEARCH_DEFAULTS,
   selectSearchSites,
+  selectShardSites,
 } from '@/lib/play-search';
+import {
+  ensureHealthSnapshotLoaded,
+  maybePersistHealthSnapshot,
+  sortSitesByHealth,
+} from '@/lib/source-health';
 import { isYellowType } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -42,10 +49,21 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const config = await getConfig();
+  const [config, allApiSites] = await Promise.all([
+    getConfig(),
+    getAvailableApiSites(authInfo.username),
+    ensureHealthSnapshotLoaded(),
+  ]);
   const disableYellowFilter = Boolean(config.SiteConfig.DisableYellowFilter);
-  const allApiSites = await getAvailableApiSites(authInfo.username);
-  const apiSites = selectSearchSites(allApiSites, disableYellowFilter);
+  const yellowFilteredSites = selectSearchSites(
+    allApiSites,
+    disableYellowFilter
+  );
+  const { sites: healthSortedSites } = sortSitesByHealth(yellowFilteredSites, {
+    skipCircuitBroken: isPlayMode,
+  });
+  const { shardIndex, totalShards } = parseShardParams(searchParams);
+  const apiSites = selectShardSites(healthSortedSites, shardIndex, totalShards);
 
   const maxPages = isPlayMode ? PLAY_SEARCH_DEFAULTS.MAX_PAGES : undefined;
   const pageTimeoutMs = isPlayMode
@@ -82,6 +100,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const successResults = await runWithConcurrency(searchTasks, 4);
+    maybePersistHealthSnapshot();
     let flattenedResults = successResults.flat();
     if (!disableYellowFilter) {
       flattenedResults = flattenedResults.filter(

@@ -22,10 +22,20 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import {
+  consumeProbedSegment,
+  getProbedManifest,
+} from '@/lib/hls-probe-cache';
+import {
   filterMatchingPlaySources,
   mergeUniqueSources,
   PLAY_SEARCH_DEFAULTS,
 } from '@/lib/play-search';
+import {
+  calculateSourceCompositeScore,
+  isFastHighQualityResult,
+  parseSpeedKBps,
+  SourceVideoInfo,
+} from '@/lib/source-ranking';
 import { SearchResult } from '@/lib/types';
 import { getVideoResolutionFromM3u8, processImageUrl } from '@/lib/utils';
 
@@ -188,15 +198,7 @@ function PlayPageClient() {
 
   // 保存优选时的测速结果，避免EpisodeSelector重复测速
   const [precomputedVideoInfo, setPrecomputedVideoInfo] = useState<
-    Map<
-      string,
-      {
-        quality: string;
-        loadSpeed: string;
-        pingTime: number;
-        hasError?: boolean;
-      }
-    >
+    Map<string, SourceVideoInfo>
   >(new Map());
 
   // 折叠状态（仅在 lg 及以上屏幕有效）
@@ -223,217 +225,167 @@ function PlayPageClient() {
   // 工具函数（Utils）
   // -----------------------------------------------------------------------------
 
-  // 播放源优选函数
+  // 播放源优选函数（支持高速高画质源早退定标，无需苦等慢/坏源超时）
   const preferBestSource = async (
     sources: SearchResult[],
     targetEpisodeIndex = 0
   ): Promise<SearchResult> => {
     if (sources.length <= 1) return sources[0];
 
-    // 固定并发数测速，避免源数量多时同时创建大量 hls 实例拖垮设备
     const MAX_CONCURRENT_TEST = 4;
-    const allResults: Array<{
-      source: SearchResult;
-      testResult: { quality: string; loadSpeed: string; pingTime: number };
-    } | null> = new Array(sources.length).fill(null);
+    const settledResults: Array<
+      | { status: 'pending' }
+      | { status: 'ok'; source: SearchResult; testResult: SourceVideoInfo }
+      | { status: 'error'; source: SearchResult }
+    > = sources.map(() => ({ status: 'pending' }));
 
-    const testOne = async (index: number) => {
-      const source = sources[index];
-      try {
-        // 检查是否有可用播放地址
-        if (!source.episodes || source.episodes.length === 0) {
-          console.warn(`播放源 ${source.source_name} 没有可用的播放地址`);
-          return;
-        }
+    let settledCount = 0;
+    let decided = false;
+    let fastWinTimer: ReturnType<typeof setTimeout> | null = null;
 
-        // 优先测速当前即将播放的集数，便于与正式起播复用连接与缓存
-        const safeEpIdx = Math.min(
-          Math.max(0, targetEpisodeIndex),
-          source.episodes.length - 1
-        );
-        const episodeUrl = source.episodes[safeEpIdx] || source.episodes[0];
-        const testResult = await getVideoResolutionFromM3u8(
-          episodeUrl,
-          PLAY_SEARCH_DEFAULTS.PREFER_TEST_TIMEOUT_MS
-        );
+    const pickWinner = (): SearchResult => {
+      const successfulResults = settledResults.filter(
+        (
+          item
+        ): item is {
+          status: 'ok';
+          source: SearchResult;
+          testResult: SourceVideoInfo;
+        } => item.status === 'ok'
+      );
 
-        allResults[index] = { source, testResult };
-      } catch (error) {
-        allResults[index] = null;
+      if (successfulResults.length === 0) {
+        console.warn('所有播放源测速都失败，使用第一个播放源');
+        return sources[0];
       }
+
+      const validSpeeds = successfulResults
+        .map((result) => parseSpeedKBps(result.testResult.loadSpeed))
+        .filter((speed) => speed > 0);
+      const maxSpeed = validSpeeds.length > 0 ? Math.max(...validSpeeds) : 1024;
+
+      const validPings = successfulResults
+        .map((result) => result.testResult.pingTime)
+        .filter((ping) => ping > 0);
+      const minPing = validPings.length > 0 ? Math.min(...validPings) : 50;
+      const maxPing = validPings.length > 0 ? Math.max(...validPings) : 1000;
+
+      const resultsWithScore = successfulResults.map((result) => ({
+        ...result,
+        score: calculateSourceCompositeScore(
+          result.testResult,
+          maxSpeed,
+          minPing,
+          maxPing
+        ),
+      }));
+
+      resultsWithScore.sort((a, b) => b.score - a.score);
+
+      console.log('播放源评分排序结果:');
+      resultsWithScore.forEach((result, index) => {
+        console.log(
+          `${index + 1}. ${result.source.source_name} - 评分: ${result.score.toFixed(
+            2
+          )} (${result.testResult.quality}, ${result.testResult.loadSpeed}, ${
+            result.testResult.pingTime
+          }ms)`
+        );
+      });
+
+      return resultsWithScore[0].source;
     };
 
-    let cursor = 0;
-    const workers = Array.from(
-      { length: Math.min(MAX_CONCURRENT_TEST, sources.length) },
-      async () => {
-        while (cursor < sources.length) {
-          const current = cursor++;
-          await testOne(current);
-        }
-      }
-    );
-    await Promise.all(workers);
-
-    // 保存所有测速结果到 precomputedVideoInfo（包含失败结果），
-    // 防止 EpisodeSelector 挂载后立刻对已失败源触发二次测速抢占正片带宽
-    const newVideoInfoMap = new Map<
-      string,
-      {
-        quality: string;
-        loadSpeed: string;
-        pingTime: number;
-        hasError?: boolean;
-      }
-    >();
-    allResults.forEach((result, index) => {
-      const source = sources[index];
+    const commitSettledInfo = (source: SearchResult, info: SourceVideoInfo) => {
       const sourceKey = `${source.source}-${source.id}`;
+      setPrecomputedVideoInfo((prev) => {
+        const next = new Map(prev);
+        next.set(sourceKey, info);
+        return next;
+      });
+    };
 
-      if (result) {
-        newVideoInfoMap.set(sourceKey, result.testResult);
-      } else {
-        newVideoInfoMap.set(sourceKey, {
-          quality: '错误',
-          loadSpeed: '未知',
-          pingTime: 0,
-          hasError: true,
-        });
-      }
-    });
+    return new Promise<SearchResult>((resolve) => {
+      const finishDecision = () => {
+        if (decided) return;
+        decided = true;
+        if (fastWinTimer !== null) {
+          clearTimeout(fastWinTimer);
+          fastWinTimer = null;
+        }
+        resolve(pickWinner());
+      };
 
-    // 过滤出成功的结果用于优选计算
-    const successfulResults = allResults.filter(Boolean) as Array<{
-      source: SearchResult;
-      testResult: { quality: string; loadSpeed: string; pingTime: number };
-    }>;
+      const testOne = async (index: number) => {
+        const source = sources[index];
+        try {
+          if (!source.episodes || source.episodes.length === 0) {
+            console.warn(`播放源 ${source.source_name} 没有可用的播放地址`);
+            settledResults[index] = { status: 'error', source };
+            commitSettledInfo(source, {
+              quality: '错误',
+              loadSpeed: '未知',
+              pingTime: 0,
+              hasError: true,
+            });
+            return;
+          }
 
-    setPrecomputedVideoInfo(newVideoInfoMap);
+          // 优先测速当前即将播放的集数，便于与正式起播复用 manifest 与首片缓存
+          const safeEpIdx = Math.min(
+            Math.max(0, targetEpisodeIndex),
+            source.episodes.length - 1
+          );
+          const episodeUrl = source.episodes[safeEpIdx] || source.episodes[0];
+          const testResult = await getVideoResolutionFromM3u8(
+            episodeUrl,
+            PLAY_SEARCH_DEFAULTS.PREFER_TEST_TIMEOUT_MS
+          );
 
-    if (successfulResults.length === 0) {
-      console.warn('所有播放源测速都失败，使用第一个播放源');
-      return sources[0];
-    }
+          settledResults[index] = { status: 'ok', source, testResult };
+          commitSettledInfo(source, testResult);
 
-    // 找出所有有效速度的最大值，用于线性映射
-    const validSpeeds = successfulResults
-      .map((result) => {
-        const speedStr = result.testResult.loadSpeed;
-        if (speedStr === '未知' || speedStr === '测量中...') return 0;
+          // 只要出现高速高清源，开启极短定标窗口（350ms），避免为慢/坏源死等 3 秒
+          if (
+            !decided &&
+            fastWinTimer === null &&
+            isFastHighQualityResult(testResult)
+          ) {
+            fastWinTimer = setTimeout(() => {
+              fastWinTimer = null;
+              finishDecision();
+            }, PLAY_SEARCH_DEFAULTS.PREFER_FAST_WIN_SETTLE_MS);
+          }
+        } catch {
+          settledResults[index] = { status: 'error', source };
+          commitSettledInfo(source, {
+            quality: '错误',
+            loadSpeed: '未知',
+            pingTime: 0,
+            hasError: true,
+          });
+        } finally {
+          settledCount += 1;
+          if (settledCount >= sources.length) {
+            finishDecision();
+          }
+        }
+      };
 
-        const match = speedStr.match(/^([\d.]+)\s*(KB\/s|MB\/s)$/);
-        if (!match) return 0;
-
-        const value = parseFloat(match[1]);
-        const unit = match[2];
-        return unit === 'MB/s' ? value * 1024 : value; // 统一转换为 KB/s
-      })
-      .filter((speed) => speed > 0);
-
-    const maxSpeed = validSpeeds.length > 0 ? Math.max(...validSpeeds) : 1024; // 默认1MB/s作为基准
-
-    // 找出所有有效延迟的最小值和最大值，用于线性映射
-    const validPings = successfulResults
-      .map((result) => result.testResult.pingTime)
-      .filter((ping) => ping > 0);
-
-    const minPing = validPings.length > 0 ? Math.min(...validPings) : 50;
-    const maxPing = validPings.length > 0 ? Math.max(...validPings) : 1000;
-
-    // 计算每个结果的评分
-    const resultsWithScore = successfulResults.map((result) => ({
-      ...result,
-      score: calculateSourceScore(
-        result.testResult,
-        maxSpeed,
-        minPing,
-        maxPing
-      ),
-    }));
-
-    // 按综合评分排序，选择最佳播放源
-    resultsWithScore.sort((a, b) => b.score - a.score);
-
-    console.log('播放源评分排序结果:');
-    resultsWithScore.forEach((result, index) => {
-      console.log(
-        `${index + 1}. ${result.source.source_name
-        } - 评分: ${result.score.toFixed(2)} (${result.testResult.quality}, ${result.testResult.loadSpeed
-        }, ${result.testResult.pingTime}ms)`
+      let cursor = 0;
+      const workers = Array.from(
+        { length: Math.min(MAX_CONCURRENT_TEST, sources.length) },
+        async () => {
+          while (cursor < sources.length) {
+            const current = cursor++;
+            await testOne(current);
+          }
+        }
       );
+      void Promise.all(workers).then(() => {
+        finishDecision();
+      });
     });
-
-    return resultsWithScore[0].source;
-  };
-
-  // 计算播放源综合评分
-  const calculateSourceScore = (
-    testResult: {
-      quality: string;
-      loadSpeed: string;
-      pingTime: number;
-    },
-    maxSpeed: number,
-    minPing: number,
-    maxPing: number
-  ): number => {
-    let score = 0;
-
-    // 分辨率评分 (40% 权重)
-    const qualityScore = (() => {
-      switch (testResult.quality) {
-        case '4K':
-          return 100;
-        case '2K':
-          return 85;
-        case '1080p':
-          return 75;
-        case '720p':
-          return 60;
-        case '480p':
-          return 40;
-        case 'SD':
-          return 20;
-        default:
-          return 0;
-      }
-    })();
-    score += qualityScore * 0.4;
-
-    // 下载速度评分 (40% 权重) - 基于最大速度线性映射
-    const speedScore = (() => {
-      const speedStr = testResult.loadSpeed;
-      if (speedStr === '未知' || speedStr === '测量中...') return 30;
-
-      // 解析速度值
-      const match = speedStr.match(/^([\d.]+)\s*(KB\/s|MB\/s)$/);
-      if (!match) return 30;
-
-      const value = parseFloat(match[1]);
-      const unit = match[2];
-      const speedKBps = unit === 'MB/s' ? value * 1024 : value;
-
-      // 基于最大速度线性映射，最高100分
-      const speedRatio = speedKBps / maxSpeed;
-      return Math.min(100, Math.max(0, speedRatio * 100));
-    })();
-    score += speedScore * 0.4;
-
-    // 网络延迟评分 (20% 权重) - 基于延迟范围线性映射
-    const pingScore = (() => {
-      const ping = testResult.pingTime;
-      if (ping <= 0) return 0; // 无效延迟给默认分
-
-      // 如果所有延迟都相同，给满分
-      if (maxPing === minPing) return 100;
-
-      // 线性映射：最低延迟=100分，最高延迟=0分
-      const pingRatio = (maxPing - ping) / (maxPing - minPing);
-      return Math.min(100, Math.max(0, pingRatio * 100));
-    })();
-    score += pingScore * 0.2;
-
-    return Math.round(score * 100) / 100; // 保留两位小数
   };
 
   // 更新视频地址
@@ -648,28 +600,85 @@ function PlayPageClient() {
     constructor(config: any) {
       super(config);
       const load = this.load.bind(this);
-      this.load = function (context: any, config: any, callbacks: any) {
-        // 拦截manifest和level请求
-        if (
+      this.load = function (context: any, loadConfig: any, callbacks: any) {
+        const isManifest =
           (context as any).type === 'manifest' ||
-          (context as any).type === 'level'
+          (context as any).type === 'level';
+
+        // Probe-to-Play 零二次拉流：优先命中测速阶段缓存的 m3u8 播放列表
+        if (isManifest && context?.url) {
+          const cachedManifest = getProbedManifest(context.url);
+          if (cachedManifest) {
+            const payload = blockAdEnabledRef.current
+              ? filterAdsFromM3U8(cachedManifest.data)
+              : cachedManifest.data;
+            const now = performance.now();
+            const byteLen = payload.length;
+            this.stats.aborted = false;
+            this.stats.loaded = byteLen;
+            this.stats.total = byteLen;
+            this.stats.chunkCount = 1;
+            this.stats.loading = { start: now, first: now, end: now };
+            queueMicrotask(() => {
+              if (!this.stats.aborted) {
+                callbacks.onSuccess(
+                  { url: cachedManifest.url, data: payload, code: 200 },
+                  this.stats,
+                  context,
+                  null
+                );
+              }
+            });
+            return;
+          }
+        }
+
+        // Probe-to-Play 零二次拉流：优先一次性消费测速阶段已下载的首个视频分片
+        if (
+          !isManifest &&
+          context?.url &&
+          (context?.frag || context?.responseType === 'arraybuffer')
         ) {
+          const cachedSeg = consumeProbedSegment(context.url);
+          if (cachedSeg) {
+            const now = performance.now();
+            const byteLen = cachedSeg.data.byteLength;
+            this.stats.aborted = false;
+            this.stats.loaded = byteLen;
+            this.stats.total = byteLen;
+            this.stats.chunkCount = 1;
+            this.stats.loading = { start: now, first: now, end: now };
+            queueMicrotask(() => {
+              if (!this.stats.aborted) {
+                callbacks.onSuccess(
+                  { url: cachedSeg.url, data: cachedSeg.data, code: 200 },
+                  this.stats,
+                  context,
+                  null
+                );
+              }
+            });
+            return;
+          }
+        }
+
+        // 拦截 manifest 和 level 请求按开关过滤广告标记
+        if (isManifest && blockAdEnabledRef.current) {
           const onSuccess = callbacks.onSuccess;
           callbacks.onSuccess = function (
             response: any,
             stats: any,
-            context: any
+            ctx: any,
+            networkDetails: any
           ) {
-            // 如果是m3u8文件，处理内容以移除广告分段
             if (response.data && typeof response.data === 'string') {
-              // 过滤掉广告段 - 实现更精确的广告过滤逻辑
               response.data = filterAdsFromM3U8(response.data);
             }
-            return onSuccess(response, stats, context, null);
+            return onSuccess(response, stats, ctx, networkDetails);
           };
         }
-        // 执行原始load方法
-        load(context, config, callbacks);
+        // 执行原始 load 方法
+        load(context, loadConfig, callbacks);
       };
     }
   }
@@ -679,10 +688,10 @@ function PlayPageClient() {
     updateVideoUrl(detail, currentEpisodeIndex);
   }, [detail, currentEpisodeIndex]);
 
-  // 进入页面时获取播放源信息（已知源直连 /api/detail 起播；未知源走 SSE 流式早停）
+  // 进入页面时获取播放源信息（已知源直连 /api/detail 起播；未知源走分片 SSE 流式早停）
   useEffect(() => {
     let cancelled = false;
-    let activeEventSource: EventSource | null = null;
+    let activeEventSources: EventSource[] = [];
     let activeGraceTimer: ReturnType<typeof setTimeout> | null = null;
     const abortController = new AbortController();
 
@@ -691,9 +700,15 @@ function PlayPageClient() {
         clearTimeout(activeGraceTimer);
         activeGraceTimer = null;
       }
-      if (activeEventSource) {
-        activeEventSource.close();
-        activeEventSource = null;
+      if (activeEventSources.length > 0) {
+        activeEventSources.forEach((es) => {
+          try {
+            es.close();
+          } catch {
+            // ignore
+          }
+        });
+        activeEventSources = [];
       }
     };
 
@@ -762,13 +777,15 @@ function PlayPageClient() {
       }
     };
 
-    // 使用 SSE 流式接收播放源：满足早停条件后立即返回用于起播，剩余源在后台持续追加到换源列表
+    // 使用分片 SSE 流式接收播放源（默认 2 分片突破 Workers 单请求 6 出站连接上限）：
+    // 满足早停条件后立即返回用于起播，剩余源在后台持续追加到换源列表
     const startStreamingSourcesSearch = (
       query: string,
       options: {
         earlyStart: boolean;
         targetCount: number;
         graceMs: number;
+        shards?: number;
       }
     ): Promise<SearchResult[]> => {
       const trimmedQuery = query.trim();
@@ -788,11 +805,13 @@ function PlayPageClient() {
       setSourceSearchError(null);
 
       const exactTitleParam = (videoTitleRef.current || trimmedQuery).trim();
-      const streamUrl = `/api/search/ws?q=${encodeURIComponent(trimmedQuery)}&mode=play&exactTitle=${encodeURIComponent(exactTitleParam)}`;
+      const totalShards = Math.max(1, Math.min(4, options.shards ?? 1));
 
       return new Promise<SearchResult[]>((resolve) => {
         let matchedSources: SearchResult[] = [];
         let settled = false;
+        let finishedShards = 0;
+        let erroredShards = 0;
 
         const settle = (results: SearchResult[]) => {
           if (settled) return;
@@ -804,73 +823,98 @@ function PlayPageClient() {
           resolve(results);
         };
 
-        const es = new EventSource(streamUrl);
-        activeEventSource = es;
-
-        es.onmessage = (event) => {
-          if (cancelled) {
-            cleanupStream();
-            settle(matchedSources);
-            return;
-          }
-
-          try {
-            const data = JSON.parse(event.data);
-            if (data.type === 'source_result' && Array.isArray(data.results)) {
-              const incomingMatches = filterMatchingPlaySources(
-                data.results,
-                getMatchCriteria()
-              );
-              if (incomingMatches.length > 0) {
-                matchedSources = mergeUniqueSources(
-                  matchedSources,
-                  incomingMatches
-                );
-                setAvailableSources((prev) =>
-                  mergeUniqueSources(prev, incomingMatches)
-                );
-
-                if (options.earlyStart && !settled) {
-                  if (matchedSources.length >= options.targetCount) {
-                    settle([...matchedSources]);
-                  } else if (activeGraceTimer === null) {
-                    activeGraceTimer = setTimeout(() => {
-                      activeGraceTimer = null;
-                      settle([...matchedSources]);
-                    }, options.graceMs);
-                  }
-                }
-              }
-            } else if (data.type === 'complete') {
-              cleanupStream();
-              setSourceSearchLoading(false);
-              settle([...matchedSources]);
-            }
-          } catch (err) {
-            console.warn('解析流式搜索消息失败:', err);
-          }
-        };
-
-        es.onerror = () => {
+        const checkAllShardsFinished = () => {
+          if (finishedShards < totalShards) return;
           cleanupStream();
           if (cancelled) {
             settle(matchedSources);
             return;
           }
-
           if (!settled) {
             if (matchedSources.length > 0) {
               setSourceSearchLoading(false);
               settle([...matchedSources]);
-            } else {
-              // 流式连接失败且尚无结果时，平滑降级到 /api/search?mode=play
+            } else if (erroredShards === totalShards) {
+              // 全部分片连接异常且尚无结果时，平滑降级到 /api/search?mode=play
               fetchSourcesFallback(trimmedQuery).then(settle);
+            } else {
+              setSourceSearchLoading(false);
+              settle([]);
             }
           } else {
-            // 主流程已进入播放，后台补全流断开时静默收尾即可
             setSourceSearchLoading(false);
           }
         };
+
+        for (let shardIdx = 0; shardIdx < totalShards; shardIdx++) {
+          const shardQuery =
+            totalShards > 1
+              ? `&shard=${shardIdx}&shards=${totalShards}`
+              : '';
+          const streamUrl = `/api/search/ws?q=${encodeURIComponent(trimmedQuery)}&mode=play&exactTitle=${encodeURIComponent(exactTitleParam)}${shardQuery}`;
+          const es = new EventSource(streamUrl);
+          activeEventSources.push(es);
+          let shardDone = false;
+
+          const markShardDone = (isError: boolean) => {
+            if (shardDone) return;
+            shardDone = true;
+            try {
+              es.close();
+            } catch {
+              // ignore
+            }
+            finishedShards += 1;
+            if (isError) erroredShards += 1;
+            checkAllShardsFinished();
+          };
+
+          es.onmessage = (event) => {
+            if (cancelled) {
+              cleanupStream();
+              settle(matchedSources);
+              return;
+            }
+
+            try {
+              const data = JSON.parse(event.data);
+              if (data.type === 'source_result' && Array.isArray(data.results)) {
+                const incomingMatches = filterMatchingPlaySources(
+                  data.results,
+                  getMatchCriteria()
+                );
+                if (incomingMatches.length > 0) {
+                  matchedSources = mergeUniqueSources(
+                    matchedSources,
+                    incomingMatches
+                  );
+                  setAvailableSources((prev) =>
+                    mergeUniqueSources(prev, incomingMatches)
+                  );
+
+                  if (options.earlyStart && !settled) {
+                    if (matchedSources.length >= options.targetCount) {
+                      settle([...matchedSources]);
+                    } else if (activeGraceTimer === null) {
+                      activeGraceTimer = setTimeout(() => {
+                        activeGraceTimer = null;
+                        settle([...matchedSources]);
+                      }, options.graceMs);
+                    }
+                  }
+                }
+              } else if (data.type === 'complete') {
+                markShardDone(false);
+              }
+            } catch (err) {
+              console.warn('解析流式搜索消息失败:', err);
+            }
+          };
+
+          es.onerror = () => {
+            markShardDone(true);
+          };
+        }
       });
     };
 
@@ -949,6 +993,7 @@ function PlayPageClient() {
               earlyStart: false,
               targetCount: 1,
               graceMs: 0,
+              shards: 1,
             });
           } else {
             setSourceSearchLoading(false);
@@ -957,7 +1002,7 @@ function PlayPageClient() {
         }
       }
 
-      // 未知源（首页豆瓣/Bangumi 卡片）或聚合优选：通过 SSE 流式早停快速起播
+      // 未知源（首页豆瓣/Bangumi 卡片）或聚合优选：通过分片 SSE 流式早停快速起播
       setLoadingStage('searching');
       setLoadingMessage('🔍 正在搜索播放源...');
 
@@ -973,6 +1018,7 @@ function PlayPageClient() {
         earlyStart: true,
         targetCount,
         graceMs,
+        shards: PLAY_SEARCH_DEFAULTS.PLAY_SSE_SHARDS,
       });
       if (cancelled) return;
 
@@ -1557,10 +1603,8 @@ function PlayPageClient() {
               backBufferLength: 30, // 仅保留 30s 已播放内容，避免内存占用
               maxBufferSize: 100 * 1000 * 1000, // 约 100MB，超出后触发清理
 
-              /* 自定义loader */
-              loader: blockAdEnabledRef.current
-                ? CustomHlsJsLoader
-                : Hls.DefaultConfig.loader,
+              /* 始终启用自定义 loader，以支持 Probe-to-Play 缓存复用与按开关去广告 */
+              loader: CustomHlsJsLoader,
             });
 
             hls.loadSource(url);

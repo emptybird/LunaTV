@@ -6,7 +6,14 @@ import {
   getApiQuerySeparator,
   hasExactTitleMatch,
 } from '@/lib/play-search';
-import { getCachedSearchPage, setCachedSearchPage } from '@/lib/search-cache';
+import {
+  getCachedSearchPageAsync,
+  setCachedSearchPageAsync,
+} from '@/lib/search-cache';
+import {
+  recordSourceFailure,
+  recordSourceSuccess,
+} from '@/lib/source-health';
 import { SearchResult } from '@/lib/types';
 import { cleanHtmlTags } from '@/lib/utils';
 
@@ -179,7 +186,7 @@ export function parseSourceCategories(rawClasses: unknown): SourceCategory[] {
 }
 
 /**
- * 通用的带缓存搜索函数
+ * 通用的带二级缓存（L1 内存 + L2 边缘 Cache API）与健康度统计的搜索函数
  */
 async function searchWithCache(
   apiSite: ApiSite,
@@ -193,8 +200,11 @@ async function searchWithCache(
     return { results: [] };
   }
 
-  // 先查缓存
-  const cached = getCachedSearchPage(apiSite.key, query, page);
+  // 先查二级缓存（L1 内存 → L2 Cloudflare Cache API）
+  const cached = await getCachedSearchPageAsync(apiSite.key, query, page);
+  if (signal?.aborted) {
+    return { results: [] };
+  }
   if (cached) {
     if (cached.status === 'ok') {
       return { results: cached.data, pageCount: cached.pageCount };
@@ -205,28 +215,40 @@ async function searchWithCache(
 
   // 缓存未命中，发起网络请求（将超时与外部取消信号真正联动到 fetch）
   const linked = createLinkedAbortController(signal, timeoutMs);
+  const startedAt = Date.now();
 
   try {
     const response = await fetch(url, {
       headers: API_CONFIG.search.headers,
       signal: linked.signal,
     });
+    const latencyMs = Date.now() - startedAt;
 
     if (!response.ok) {
+      recordSourceFailure(apiSite.key, 'http_error', latencyMs);
       if (response.status === 403) {
-        setCachedSearchPage(apiSite.key, query, page, 'forbidden', []);
+        await setCachedSearchPageAsync(
+          apiSite.key,
+          query,
+          page,
+          'forbidden',
+          []
+        );
       }
       return { results: [] };
     }
 
     const data = (await response.json()) as ApiVodResponse;
+    recordSourceSuccess(apiSite.key, latencyMs);
+
     if (
       !data ||
       !data.list ||
       !Array.isArray(data.list) ||
       data.list.length === 0
     ) {
-      // 空结果不做负缓存要求，这里不写入缓存
+      // 空结果写入短期负缓存（5 分钟），避免反复请求未收录该片的源
+      await setCachedSearchPageAsync(apiSite.key, query, page, 'empty', []);
       return { results: [] };
     }
 
@@ -240,20 +262,80 @@ async function searchWithCache(
       (result: SearchResult) => result.episodes.length > 0
     );
 
+    if (results.length === 0) {
+      await setCachedSearchPageAsync(apiSite.key, query, page, 'empty', []);
+      return { results: [] };
+    }
+
     const pageCount = page === 1 ? Number(data.pagecount) || 1 : undefined;
-    // 写入缓存（成功）
-    setCachedSearchPage(apiSite.key, query, page, 'ok', results, pageCount);
+    // 写入二级缓存（成功）
+    await setCachedSearchPageAsync(
+      apiSite.key,
+      query,
+      page,
+      'ok',
+      results,
+      pageCount
+    );
     return { results, pageCount };
   } catch (error: any) {
-    // 仅当由本页超时触发中止时写入 timeout 缓存，避免客户端断开误伤健康源
+    const latencyMs = Date.now() - startedAt;
+    // 仅当由本页超时或真实网络错误触发失败时计入健康度与负缓存，避免客户端主动断开误伤健康源
     const aborted =
       error?.name === 'AbortError' ||
       error?.code === 20 ||
       error?.message?.includes('aborted');
-    if (aborted && linked.didTimeout()) {
-      setCachedSearchPage(apiSite.key, query, page, 'timeout', []);
+    if (aborted) {
+      if (linked.didTimeout()) {
+        recordSourceFailure(apiSite.key, 'timeout', latencyMs);
+        await setCachedSearchPageAsync(apiSite.key, query, page, 'timeout', []);
+      }
+    } else if (!signal?.aborted) {
+      recordSourceFailure(apiSite.key, 'network_error', latencyMs);
     }
     return { results: [] };
+  } finally {
+    linked.cleanup();
+  }
+}
+
+/**
+ * 轻量探测单个采集源的健康状态（供 Cron 定时基线探测使用）
+ */
+export async function probeSourceHealth(
+  apiSite: ApiSite,
+  timeoutMs = 3000
+): Promise<{ ok: boolean; latencyMs: number }> {
+  const url = buildVodApiUrl(apiSite.api, { ac: 'list' });
+  const linked = createLinkedAbortController(undefined, timeoutMs);
+  const startedAt = Date.now();
+
+  try {
+    const response = await fetch(url, {
+      headers: API_CONFIG.search.headers,
+      signal: linked.signal,
+    });
+    const latencyMs = Date.now() - startedAt;
+    if (!response.ok) {
+      recordSourceFailure(apiSite.key, 'http_error', latencyMs);
+      return { ok: false, latencyMs };
+    }
+    // 校验返回为合法 JSON，排除被 Cloudflare 拦截页返回 200 HTML 的假阳性
+    const data = (await response.json()) as ApiVodResponse;
+    if (!data || typeof data !== 'object') {
+      recordSourceFailure(apiSite.key, 'network_error', latencyMs);
+      return { ok: false, latencyMs };
+    }
+    recordSourceSuccess(apiSite.key, latencyMs);
+    return { ok: true, latencyMs };
+  } catch {
+    const latencyMs = Date.now() - startedAt;
+    recordSourceFailure(
+      apiSite.key,
+      linked.didTimeout() ? 'timeout' : 'network_error',
+      latencyMs
+    );
+    return { ok: false, latencyMs };
   } finally {
     linked.cleanup();
   }

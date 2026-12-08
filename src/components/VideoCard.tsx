@@ -10,6 +10,7 @@ import React, {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
@@ -21,6 +22,7 @@ import {
   saveFavorite,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import { prefetchPlayCard } from '@/lib/play-prefetch';
 import { processImageUrl } from '@/lib/utils';
 import { useLongPress } from '@/hooks/useLongPress';
 
@@ -222,29 +224,32 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
     [from, actualSource, actualId, onDelete]
   );
 
-  const handleClick = useCallback(() => {
+  const targetUrl = useMemo(() => {
     if (origin === 'live' && actualSource && actualId) {
-      // 直播内容跳转到直播页面
-      const url = `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
-      router.push(url);
-    } else if (from === 'douban' || (isAggregate && !actualSource && !actualId)) {
-      const url = `/play?title=${encodeURIComponent(actualTitle.trim())}${actualYear ? `&year=${actualYear}` : ''
-        }${actualSearchType ? `&stype=${actualSearchType}` : ''}${isAggregate ? '&prefer=true' : ''}${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
-      router.push(url);
-    } else if (actualSource && actualId) {
-      const url = `/play?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
-        actualTitle
-      )}${actualYear ? `&year=${actualYear}` : ''}${isAggregate ? '&prefer=true' : ''
-        }${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''
-        }${actualSearchType ? `&stype=${actualSearchType}` : ''}`;
-      router.push(url);
+      return `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
     }
+    if (from === 'douban' || (isAggregate && !actualSource && !actualId)) {
+      return `/play?title=${encodeURIComponent(actualTitle.trim())}${
+        actualYear ? `&year=${actualYear}` : ''
+      }${actualSearchType ? `&stype=${actualSearchType}` : ''}${
+        isAggregate ? '&prefer=true' : ''
+      }${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
+    }
+    if (actualSource && actualId) {
+      return `/play?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
+        actualTitle
+      )}${actualYear ? `&year=${actualYear}` : ''}${
+        isAggregate ? '&prefer=true' : ''
+      }${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}${
+        actualSearchType ? `&stype=${actualSearchType}` : ''
+      }`;
+    }
+    return '';
   }, [
     origin,
     from,
     actualSource,
     actualId,
-    router,
     actualTitle,
     actualYear,
     isAggregate,
@@ -252,34 +257,61 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
     actualSearchType,
   ]);
 
-  // 新标签页播放处理函数
-  const handlePlayInNewTab = useCallback(() => {
-    if (origin === 'live' && actualSource && actualId) {
-      // 直播内容跳转到直播页面
-      const url = `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
-      window.open(url, '_blank');
-    } else if (from === 'douban' || (isAggregate && !actualSource && !actualId)) {
-      const url = `/play?title=${encodeURIComponent(actualTitle.trim())}${actualYear ? `&year=${actualYear}` : ''}${actualSearchType ? `&stype=${actualSearchType}` : ''}${isAggregate ? '&prefer=true' : ''}${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
-      window.open(url, '_blank');
-    } else if (actualSource && actualId) {
-      const url = `/play?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
-        actualTitle
-      )}${actualYear ? `&year=${actualYear}` : ''}${isAggregate ? '&prefer=true' : ''
-        }${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''
-        }${actualSearchType ? `&stype=${actualSearchType}` : ''}`;
-      window.open(url, '_blank');
+  const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
+  const clearHoverPrefetchTimer = useCallback(() => {
+    if (hoverPrefetchTimerRef.current !== null) {
+      clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
     }
+  }, []);
+
+  useEffect(() => clearHoverPrefetchTimer, [clearHoverPrefetchTimer]);
+
+  const handleMouseEnter = useCallback(() => {
+    if (!targetUrl || origin === 'live') return;
+    clearHoverPrefetchTimer();
+    hoverPrefetchTimerRef.current = setTimeout(() => {
+      hoverPrefetchTimerRef.current = null;
+      const shouldWarmSearch =
+        from === 'douban' || (isAggregate && !actualSource && !actualId);
+      prefetchPlayCard({
+        playUrl: targetUrl,
+        warmQuery: shouldWarmSearch
+          ? (actualQuery || actualTitle).trim()
+          : undefined,
+        exactTitle: actualTitle.trim(),
+        routerPrefetch: (url) => router.prefetch(url),
+      });
+    }, 220);
   }, [
+    targetUrl,
     origin,
+    clearHoverPrefetchTimer,
     from,
+    isAggregate,
     actualSource,
     actualId,
-    actualTitle,
-    actualYear,
-    isAggregate,
     actualQuery,
-    actualSearchType,
+    actualTitle,
+    router,
   ]);
+
+  const handleClick = useCallback(() => {
+    clearHoverPrefetchTimer();
+    if (targetUrl) {
+      router.push(targetUrl);
+    }
+  }, [clearHoverPrefetchTimer, targetUrl, router]);
+
+  // 新标签页播放处理函数
+  const handlePlayInNewTab = useCallback(() => {
+    if (targetUrl) {
+      window.open(targetUrl, '_blank');
+    }
+  }, [targetUrl]);
 
   // 检查搜索结果的收藏状态
   const checkSearchFavoriteStatus = useCallback(async () => {
@@ -497,6 +529,8 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
       <div
         className='group relative w-full rounded-lg bg-transparent cursor-pointer transition-all duration-300 ease-in-out hover:scale-[1.05] hover:z-[500]'
         onClick={handleClick}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={clearHoverPrefetchTimer}
         {...longPressProps}
         style={{
           // 禁用所有默认的长按和选择效果

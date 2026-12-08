@@ -2,6 +2,11 @@
 import he from 'he';
 import Hls from 'hls.js';
 
+import {
+  cacheProbedManifest,
+  cacheProbedSegment,
+} from '@/lib/hls-probe-cache';
+
 function getDoubanImageProxyConfig(): {
   proxyType:
   | 'server'
@@ -93,8 +98,62 @@ export async function getVideoResolutionFromM3u8(
           pingTime = performance.now() - pingStart; // 记录到失败为止的时间
         });
 
-      // 固定使用hls.js加载
-      const hls = new Hls();
+      // 探测专用 loader：在拉取 m3u8 与首个分片时顺带写入 Probe-to-Play 缓存，
+      // 供正式播放器 0ms 复用，避免测速销毁后再从零重新拉流
+      let hasCachedFirstSegment = false;
+      class ProbeCachingHlsLoader extends Hls.DefaultConfig.loader {
+        constructor(config: any) {
+          super(config);
+          const originalLoad = this.load.bind(this);
+          this.load = function (context: any, loadConfig: any, callbacks: any) {
+            const onSuccess = callbacks.onSuccess;
+            callbacks.onSuccess = function (
+              response: any,
+              stats: any,
+              ctx: any,
+              networkDetails: any
+            ) {
+              try {
+                if (
+                  (ctx?.type === 'manifest' || ctx?.type === 'level') &&
+                  typeof response?.data === 'string' &&
+                  ctx?.url
+                ) {
+                  cacheProbedManifest(
+                    ctx.url,
+                    response.url || ctx.url,
+                    response.data
+                  );
+                } else if (
+                  !hasCachedFirstSegment &&
+                  ctx?.frag &&
+                  ctx?.url &&
+                  response?.data instanceof ArrayBuffer
+                ) {
+                  hasCachedFirstSegment = true;
+                  cacheProbedSegment(
+                    ctx.url,
+                    response.url || ctx.url,
+                    response.data
+                  );
+                }
+              } catch {
+                // 缓存写入异常不影响测速流程
+              }
+              return onSuccess(response, stats, ctx, networkDetails);
+            };
+            originalLoad(context, loadConfig, callbacks);
+          };
+        }
+      }
+
+      // 固定使用 hls.js 轻量探测配置（缩小缓冲上限避免测速阶段多拉无关分片）
+      const hls = new Hls({
+        enableWorker: true,
+        maxBufferLength: 6,
+        maxMaxBufferLength: 10,
+        loader: ProbeCachingHlsLoader,
+      });
 
       // 统一的资源释放，重复调用安全
       let released = false;
@@ -205,13 +264,17 @@ export async function getVideoResolutionFromM3u8(
       hls.loadSource(m3u8Url);
       hls.attachMedia(video);
 
-      // 监听hls.js错误
+      // 监听 hls.js 错误：遇到致命错误或 manifest/level 拉取失败时快速失败，避免死等超时
       hls.on(Hls.Events.ERROR, (event: any, data: any) => {
-        console.error('HLS错误:', data);
-        if (data.fatal) {
+        const isFastFailDetail =
+          data?.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+          data?.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
+          data?.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR;
+        if (data?.fatal || isFastFailDetail) {
+          console.error('HLS错误:', data);
           clearTimeout(timeout);
           cleanup();
-          reject(new Error(`HLS播放失败: ${data.type}`));
+          reject(new Error(`HLS播放失败: ${data?.details || data?.type}`));
         }
       });
 

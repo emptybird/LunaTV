@@ -16,6 +16,10 @@ export const PLAY_SEARCH_DEFAULTS = {
   EARLY_START_GRACE_MS: 700,
   /** 优选测速单源超时（ms） */
   PREFER_TEST_TIMEOUT_MS: 3000,
+  /** 优选测速出现高质量快源后的快速定标窗口（ms），避免苦等慢源超时 */
+  PREFER_FAST_WIN_SETTLE_MS: 350,
+  /** 播放查源默认分片数：通过 2 条并发 SSE 突破单 Worker 6 并发出站连接上限（4 -> 8 并发） */
+  PLAY_SSE_SHARDS: 2,
 } as const;
 
 export interface PlaySourceMatchCriteria {
@@ -146,6 +150,48 @@ export function selectSearchSites<T extends { name: string }>(
     }
   }
   return [...regular, ...yellow];
+}
+
+/**
+ * 解析可选的分片查询参数（shard / shards），用于将采集源拆分为多个独立 Worker 并发执行
+ */
+export function parseShardParams(searchParams: URLSearchParams): {
+  shardIndex: number;
+  totalShards: number;
+} {
+  const rawTotal = Number(searchParams.get('shards'));
+  const rawIndex = Number(searchParams.get('shard'));
+
+  if (
+    !Number.isInteger(rawTotal) ||
+    rawTotal <= 1 ||
+    !Number.isInteger(rawIndex) ||
+    rawIndex < 0
+  ) {
+    return { shardIndex: 0, totalShards: 1 };
+  }
+
+  const totalShards = Math.min(4, rawTotal);
+  if (rawIndex >= totalShards) {
+    return { shardIndex: 0, totalShards: 1 };
+  }
+
+  return { shardIndex: rawIndex, totalShards };
+}
+
+/**
+ * 轮询交错分片（Round-Robin）：
+ * 配合按健康度降序排列的站点列表，可确保每个分片在第 1 波并发槽中均拿到高优先级快源。
+ */
+export function selectShardSites<T>(
+  sites: T[],
+  shardIndex: number,
+  totalShards: number
+): T[] {
+  if (totalShards <= 1 || shardIndex < 0 || shardIndex >= totalShards) {
+    return sites;
+  }
+  return sites.filter((_site, idx) => idx % totalShards === shardIndex);
 }
 
 /**

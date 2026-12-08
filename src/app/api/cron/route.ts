@@ -6,8 +6,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { runWithConcurrency } from '@/lib/concurrency';
 import { getConfig, refineConfig } from '@/lib/config';
 import { db } from '@/lib/db';
+import { probeSourceHealth } from '@/lib/downstream';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
 import { refreshLiveChannels } from '@/lib/live';
+import { selectSearchSites } from '@/lib/play-search';
+import {
+  ensureHealthSnapshotLoaded,
+  saveHealthSnapshotToDb,
+} from '@/lib/source-health';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -102,7 +108,40 @@ export async function GET(request: NextRequest) {
 async function cronJob() {
   await refreshConfig();
   await refreshAllLiveChannels();
+  await refreshSourceHealth();
   await refreshRecordAndFavorites();
+}
+
+async function refreshSourceHealth() {
+  try {
+    const config = await getConfig();
+    await ensureHealthSnapshotLoaded();
+
+    const enabledSites = (config.SourceConfig || []).filter(
+      (site) => !site.disabled
+    );
+    // 优先探测常规影视源，上限 30 个以控制单次 Cron 子请求配额
+    const targetSites = selectSearchSites(
+      enabledSites,
+      Boolean(config.SiteConfig.DisableYellowFilter)
+    ).slice(0, 30);
+
+    if (targetSites.length === 0) return;
+
+    let healthy = 0;
+    const tasks = targetSites.map((site) => async () => {
+      const res = await probeSourceHealth(site, 3000);
+      if (res.ok) healthy += 1;
+    });
+
+    await runWithConcurrency(tasks, 4);
+    await saveHealthSnapshotToDb();
+    console.log(
+      `采集源健康探测完成: ${healthy}/${targetSites.length} 个源正常响应`
+    );
+  } catch (err) {
+    console.error('采集源健康探测失败:', err);
+  }
 }
 
 async function refreshAllLiveChannels() {

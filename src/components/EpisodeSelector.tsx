@@ -9,16 +9,15 @@ import React, {
   useState,
 } from 'react';
 
+import {
+  sortAvailableSourcesForDisplay,
+  SourceVideoInfo,
+} from '@/lib/source-ranking';
 import { SearchResult } from '@/lib/types';
 import { getVideoResolutionFromM3u8, processImageUrl } from '@/lib/utils';
 
 // 定义视频信息类型
-interface VideoInfo {
-  quality: string;
-  loadSpeed: string;
-  pingTime: number;
-  hasError?: boolean; // 添加错误状态标识
-}
+type VideoInfo = SourceVideoInfo;
 
 interface EpisodeSelectorProps {
   /** 总集数 */
@@ -370,6 +369,17 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     [onSourceChange]
   );
 
+  const sortedAvailableSources = useMemo(
+    () =>
+      sortAvailableSourcesForDisplay(
+        availableSources,
+        videoInfoMap,
+        currentSource,
+        currentId
+      ),
+    [availableSources, videoInfoMap, currentSource, currentId]
+  );
+
   const currentStart = currentPage * episodesPerPage + 1;
   const currentEnd = Math.min(
     currentStart + episodesPerPage - 1,
@@ -509,7 +519,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
       {/* 换源 Tab 内容 */}
       {activeTab === 'sources' && (
         <div className='flex flex-col h-full mt-4'>
-          {sourceSearchLoading && (
+          {sourceSearchLoading && sortedAvailableSources.length === 0 && (
             <div className='flex items-center justify-center py-8'>
               <div className='animate-spin rounded-full h-8 w-8 border-b-2 border-green-500'></div>
               <span className='ml-2 text-sm text-gray-600 dark:text-gray-300'>
@@ -518,7 +528,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
             </div>
           )}
 
-          {sourceSearchError && (
+          {sourceSearchError && sortedAvailableSources.length === 0 && (
             <div className='flex items-center justify-center py-8'>
               <div className='text-center'>
                 <div className='text-red-500 text-2xl mb-2'>⚠️</div>
@@ -531,7 +541,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
 
           {!sourceSearchLoading &&
             !sourceSearchError &&
-            availableSources.length === 0 && (
+            sortedAvailableSources.length === 0 && (
               <div className='flex items-center justify-center py-8'>
                 <div className='text-center'>
                   <div className='text-gray-400 text-2xl mb-2'>📺</div>
@@ -542,26 +552,24 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
               </div>
             )}
 
-          {!sourceSearchLoading &&
-            !sourceSearchError &&
-            availableSources.length > 0 && (
-              <div className='flex-1 overflow-y-auto space-y-2 pb-20'>
-                {[...availableSources]
-                  .sort((a, b) => {
-                    const aIsCurrent =
-                      a.source?.toString() === currentSource?.toString() &&
-                      a.id?.toString() === currentId?.toString();
-                    const bIsCurrent =
-                      b.source?.toString() === currentSource?.toString() &&
-                      b.id?.toString() === currentId?.toString();
-                    if (aIsCurrent && !bIsCurrent) return -1;
-                    if (!aIsCurrent && bIsCurrent) return 1;
-                    return 0;
-                  })
-                  .map((source, index) => {
+          {sortedAvailableSources.length > 0 && (
+            <div className='flex-1 overflow-y-auto space-y-2 pb-20'>
+              {sourceSearchLoading && (
+                <div className='flex items-center justify-center gap-2 py-1.5 text-xs text-gray-500 dark:text-gray-400'>
+                  <div className='animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-green-500'></div>
+                  <span>正在继续搜寻更多播放源...</span>
+                </div>
+              )}
+              {sortedAvailableSources.map((source, index) => {
                     const isCurrentSource =
                       source.source?.toString() === currentSource?.toString() &&
                       source.id?.toString() === currentId?.toString();
+                    const sourceKeyForStyle = `${source.source}-${source.id}`;
+                    const isFailedSource = Boolean(
+                      videoInfoMap.get(sourceKeyForStyle)?.hasError ||
+                        !source.episodes ||
+                        source.episodes.length === 0
+                    );
                     return (
                       <div
                         key={`${source.source}-${source.id}`}
@@ -571,7 +579,9 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                         className={`flex items-start gap-3 px-2 py-3 rounded-lg transition-all select-none duration-200 relative
                       ${isCurrentSource
                             ? 'bg-green-500/10 dark:bg-green-500/20 border-green-500/30 border'
-                            : 'hover:bg-gray-200/50 dark:hover:bg-white/10 hover:scale-[1.02] cursor-pointer'
+                            : isFailedSource
+                              ? 'opacity-60 hover:opacity-90 hover:bg-gray-200/50 dark:hover:bg-white/10 cursor-pointer'
+                              : 'hover:bg-gray-200/50 dark:hover:bg-white/10 hover:scale-[1.02] cursor-pointer'
                           }`.trim()}
                       >
                         {/* 封面 */}

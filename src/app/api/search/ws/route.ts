@@ -8,9 +8,16 @@ import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import {
   createLinkedAbortController,
+  parseShardParams,
   PLAY_SEARCH_DEFAULTS,
   selectSearchSites,
+  selectShardSites,
 } from '@/lib/play-search';
+import {
+  ensureHealthSnapshotLoaded,
+  maybePersistHealthSnapshot,
+  sortSitesByHealth,
+} from '@/lib/source-health';
 import { isYellowType } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -39,11 +46,24 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const config = await getConfig();
+  const [config, allApiSites] = await Promise.all([
+    getConfig(),
+    getAvailableApiSites(authInfo.username),
+    ensureHealthSnapshotLoaded(),
+  ]);
   const disableYellowFilter = Boolean(config.SiteConfig.DisableYellowFilter);
-  const allApiSites = await getAvailableApiSites(authInfo.username);
-  // 请求上游前过滤掉受黄反策略屏蔽的成人源，并将常规影视源排在前面
-  const apiSites = selectSearchSites(allApiSites, disableYellowFilter);
+  // 1. 黄反前置裁剪 + 常规源优先
+  const yellowFilteredSites = selectSearchSites(
+    allApiSites,
+    disableYellowFilter
+  );
+  // 2. 按健康度与响应速度排序（播放模式跳过连续超时处于冷却期的死源）
+  const { sites: healthSortedSites } = sortSitesByHealth(yellowFilteredSites, {
+    skipCircuitBroken: isPlayMode,
+  });
+  // 3. 若客户端启用分片并发，按轮询交错切分站点，保证每个分片首波均命中快源
+  const { shardIndex, totalShards } = parseShardParams(searchParams);
+  const apiSites = selectShardSites(healthSortedSites, shardIndex, totalShards);
 
   const maxPages = isPlayMode ? PLAY_SEARCH_DEFAULTS.MAX_PAGES : undefined;
   const pageTimeoutMs = isPlayMode
@@ -190,6 +210,7 @@ export async function GET(request: NextRequest) {
 
         // 按受控并发执行所有源搜索
         await runWithConcurrency(searchTasks, 4);
+        maybePersistHealthSnapshot();
 
         if (!streamClosed) {
           const completeEvent = `data: ${JSON.stringify({
