@@ -18,6 +18,8 @@ import {
   maybePersistHealthSnapshot,
   sortSitesByHealth,
 } from '@/lib/source-health';
+import { recordTitleSignalsInBackground } from '@/lib/title-index/runtime';
+import { createSearchTitleCollector } from '@/lib/title-index/signals';
 import { isYellowType } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -101,6 +103,12 @@ export async function GET(request: NextRequest) {
   try {
     const successResults = await runWithConcurrency(searchTasks, 4);
     maybePersistHealthSnapshot();
+
+    // 片名异步写入拼音索引，不拖慢响应
+    const titleCollector = createSearchTitleCollector(query);
+    successResults.forEach((siteResults) => titleCollector.add(siteResults));
+    recordTitleSignalsInBackground(titleCollector.signals(), 'search');
+
     let flattenedResults = successResults.flat();
     if (!disableYellowFilter) {
       flattenedResults = flattenedResults.filter(

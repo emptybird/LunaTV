@@ -14,6 +14,8 @@ import {
   ensureHealthSnapshotLoaded,
   saveHealthSnapshotToDb,
 } from '@/lib/source-health';
+import { getTitleIndexDb } from '@/lib/title-index/runtime';
+import { refreshTitleIndexFromSources } from '@/lib/title-index/sources';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -110,6 +112,23 @@ async function cronJob() {
   await refreshAllLiveChannels();
   await refreshSourceHealth();
   await refreshRecordAndFavorites();
+  await refreshTitleIndex();
+}
+
+async function refreshTitleIndex() {
+  const titleIndexDb = getTitleIndexDb();
+  if (!titleIndexDb) {
+    console.log('跳过片名索引：未绑定 D1');
+    return;
+  }
+  try {
+    const summary = await refreshTitleIndexFromSources(titleIndexDb);
+    console.log(
+      `片名索引刷新完成: 豆瓣 ${summary.douban} 条、新番 ${summary.bangumi} 条、看过 ${summary.watched} 条，写入 ${summary.written} 个片名`
+    );
+  } catch (err) {
+    console.error('片名索引刷新失败:', err);
+  }
 }
 
 async function refreshSourceHealth() {

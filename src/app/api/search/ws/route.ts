@@ -18,6 +18,8 @@ import {
   maybePersistHealthSnapshot,
   sortSitesByHealth,
 } from '@/lib/source-health';
+import { deferTitleSignals } from '@/lib/title-index/runtime';
+import { createSearchTitleCollector } from '@/lib/title-index/signals';
 import { isYellowType } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -89,6 +91,10 @@ export async function GET(request: NextRequest) {
   } else {
     request.signal.addEventListener('abort', closeAndAbort, { once: true });
   }
+
+  // 片名索引：请求开始时占住 waitUntil，流结束（含客户端提前断开）时交出收集到的片名
+  const titleCollector = createSearchTitleCollector(query);
+  const submitTitleSignals = deferTitleSignals('search/ws');
 
   // 创建可读流
   const stream = new ReadableStream({
@@ -181,6 +187,7 @@ export async function GET(request: NextRequest) {
 
             if (filteredResults.length > 0) {
               allResults.push(...filteredResults);
+              titleCollector.add(filteredResults);
             }
           } catch (error) {
             if (streamClosed || streamAbortController.signal.aborted) return;
@@ -230,6 +237,7 @@ export async function GET(request: NextRequest) {
         }
       } finally {
         request.signal.removeEventListener('abort', closeAndAbort);
+        submitTitleSignals(titleCollector.signals());
       }
     },
 
