@@ -298,6 +298,10 @@ function DoubanPageClient() {
             list: weekdayData.items.map((item) => ({
               id: item.id?.toString() || '',
               title: item.name_cn || item.name,
+              altTitle:
+                item.name && item.name !== (item.name_cn || item.name)
+                  ? item.name
+                  : undefined,
               poster:
                 item.images.large ||
                 item.images.common ||
@@ -771,6 +775,7 @@ function DoubanPageClient() {
                   <VideoCard
                     from='douban'
                     title={item.title}
+                    altTitle={item.altTitle}
                     poster={item.poster}
                     douban_id={Number(item.id)}
                     rate={item.rate}

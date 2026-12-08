@@ -106,6 +106,7 @@ export interface IStorage {
 export interface SearchResult {
   id: string;
   title: string;
+  sub_title?: string;
   poster: string;
   episodes: string[];
   episodes_titles: string[];
@@ -122,6 +123,7 @@ export interface SearchResult {
 export interface DoubanItem {
   id: string;
   title: string;
+  altTitle?: string;
   poster: string;
   rate: string;
   year: string;

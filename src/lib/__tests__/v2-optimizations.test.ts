@@ -278,6 +278,15 @@ describe('V2-4: Probe-to-Play HLS cache and fast-win threshold', () => {
       getProbedManifest('https://cdn.test/index.m3u8', now + 70_000)
     ).toBeNull();
 
+    // 非 #EXTM3U 的 HTML 错误页不应被写入 manifest 缓存
+    cacheProbedManifest(
+      'https://cdn.test/blocked.m3u8',
+      'https://cdn.test/blocked.m3u8',
+      '<!doctype html><html>403 Forbidden</html>',
+      now
+    );
+    expect(getProbedManifest('https://cdn.test/blocked.m3u8', now + 100)).toBeNull();
+
     const original = new Uint8Array([1, 2, 3, 4]).buffer;
     cacheProbedSegment(
       'https://cdn.test/seg0.ts',

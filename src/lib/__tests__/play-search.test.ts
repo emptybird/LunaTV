@@ -19,14 +19,19 @@ import type { ApiSite } from '@/lib/config';
 import {
   buildVodApiUrl,
   getDetailFromApi,
+  parseApiVodItem,
   searchFromApi,
 } from '@/lib/downstream';
 import {
+  buildFallbackSearchQueries,
   createLinkedAbortController,
+  doesSearchResultMatchTitle,
   filterMatchingPlaySources,
   getApiQuerySeparator,
   hasExactTitleMatch,
+  isEquivalentVideoTitle,
   mergeUniqueSources,
+  parseCanonicalTitle,
   selectSearchSites,
 } from '@/lib/play-search';
 import { getCachedSearchPage } from '@/lib/search-cache';
@@ -340,5 +345,210 @@ describe('downstream V1 search and detail optimizations', () => {
       'https://special.example.com/index.php/vod/detail/id/77.html'
     );
     expect(detail.episodes).toEqual(['https://cdn.special.com/ep1.m3u8']);
+  });
+
+  it('preserves vod_sub aliases in parseApiVodItem', () => {
+    const site: ApiSite = {
+      key: 'lzcaiji',
+      name: '🎬量子资源',
+      api: 'https://cj.lzcaiji.com/api.php/provide/vod',
+    };
+    const parsed = parseApiVodItem(
+      {
+        vod_id: 161402,
+        vod_name: '弹珠汽水瓶里的千岁同学Part 2',
+        vod_sub:
+          '弹珠汽水瓶里的千岁同学 第2部分 / Chitose-kun wa Ramune Bin no Naka Part 2',
+        vod_year: '2026',
+        vod_play_url: '第01集$https://cdn.example.com/ep1.m3u8',
+      },
+      site
+    );
+    expect(parsed.sub_title).toBe(
+      '弹珠汽水瓶里的千岁同学 第2部分 / Chitose-kun wa Ramune Bin no Naka Part 2'
+    );
+  });
+});
+
+describe('anime & Bangumi flexible title matching and fallback queries', () => {
+  it('matches punctuation, bracket, dot, and season/part variations without false-matching wrong seasons', () => {
+    // 标点/括号/破折号/异体间隔号差异
+    expect(
+      isEquivalentVideoTitle('战斗之魂Re绝界之空', '战斗之魂[Re] 绝界之空')
+    ).toBe(true);
+    expect(
+      isEquivalentVideoTitle('PSYREN 决战游戏', 'PSYREN -决战游戏-')
+    ).toBe(true);
+    expect(
+      isEquivalentVideoTitle(
+        '被放逐的作弊赋予魔术师享受随心所欲的第二人生',
+        '被放逐的作弊赋予魔术师享受随心所欲的第二人生。'
+      )
+    ).toBe(true);
+    expect(
+      isEquivalentVideoTitle(
+        '乱世千金倪亚·利斯顿',
+        '乱世千金倪亚‧利斯顿'
+      )
+    ).toBe(true);
+
+    // 季数/部分等价转换
+    expect(
+      isEquivalentVideoTitle(
+        '弹珠汽水瓶里的千岁同学Part 2',
+        '弹珠汽水瓶里的千岁同学 第2部分'
+      )
+    ).toBe(true);
+    expect(
+      isEquivalentVideoTitle(
+        '赛博朋克：边缘行者第二季',
+        '赛博朋克：边缘行者 2'
+      )
+    ).toBe(true);
+    expect(
+      isEquivalentVideoTitle(
+        'Cyberpunk: Edgerunners Season 2',
+        'Cyberpunk: Edgerunners 2'
+      )
+    ).toBe(true);
+
+    // 不能把第 2 季/第 2 部分误匹配到第 1 季，也不误拆年份数字 2077
+    expect(
+      isEquivalentVideoTitle(
+        '弹珠汽水瓶里的千岁同学',
+        '弹珠汽水瓶里的千岁同学 第2部分'
+      )
+    ).toBe(false);
+    expect(
+      isEquivalentVideoTitle('赛博朋克：边缘行者', '赛博朋克：边缘行者 2')
+    ).toBe(false);
+    expect(parseCanonicalTitle('赛博朋克2077')).toEqual({
+      base: '赛博朋克2077',
+      seq: null,
+      isNonFeature: false,
+    });
+
+    // 排除电影解说/预告片
+    expect(
+      isEquivalentVideoTitle(
+        '药屋少女的呢喃[电影解说]',
+        '药屋少女的呢喃'
+      )
+    ).toBe(false);
+  });
+
+  it('matches via sub_title aliases, altTitle, blank result year, and optional +-1 year tolerance', () => {
+    const candidates: SearchResult[] = [
+      makeResult({
+        id: '161402',
+        source: 'lz',
+        title: '弹珠汽水瓶里的千岁同学Part 2',
+        sub_title:
+          '弹珠汽水瓶里的千岁同学 第2部分 / Chitose-kun wa Ramune Bin no Naka Part 2',
+        year: '2026',
+      }),
+      makeResult({
+        id: '112708',
+        source: 'lz',
+        title: '弹珠汽水瓶里的千岁同学',
+        year: '2025',
+      }),
+      makeResult({
+        id: '91556',
+        source: 'md',
+        title: '赛博朋克：边缘行者第二季',
+        sub_title: 'Cyberpunk: Edgerunners Season 2',
+        year: '2026',
+      }),
+      makeResult({
+        id: '90808',
+        source: 'md',
+        title: '某异译名动漫',
+        sub_title: '凶乱令嬢ニア・リストン',
+        year: 'unknown',
+      }),
+      makeResult({
+        id: '777',
+        source: 'md',
+        title: '跨年番剧',
+        year: '2025',
+      }),
+    ];
+
+    expect(
+      filterMatchingPlaySources(candidates, {
+        title: '弹珠汽水瓶里的千岁同学 第2部分',
+        year: '2026',
+      }).map((r) => r.id)
+    ).toEqual(['161402']);
+
+    expect(
+      filterMatchingPlaySources(candidates, {
+        title: '赛博朋克：边缘行者 2',
+        altTitle: 'Cyberpunk: Edgerunners 2',
+        year: '2026',
+      }).map((r) => r.id)
+    ).toEqual(['91556']);
+
+    expect(
+      doesSearchResultMatchTitle(
+        candidates[3],
+        '乱世千金倪亚‧利斯顿',
+        '凶乱令嬢ニア・リストン'
+      )
+    ).toBe(true);
+    expect(
+      filterMatchingPlaySources(candidates, {
+        title: '乱世千金倪亚‧利斯顿',
+        altTitle: '凶乱令嬢ニア・リストン',
+        year: '2026',
+      }).map((r) => r.id)
+    ).toEqual(['90808']);
+
+    // 默认严格年份不匹配 2025 vs 2026，开启 allowYearTolerance 后支持 ±1 年跨年番剧
+    expect(
+      filterMatchingPlaySources(candidates, {
+        title: '跨年番剧',
+        year: '2026',
+      })
+    ).toEqual([]);
+    expect(
+      filterMatchingPlaySources(candidates, {
+        title: '跨年番剧',
+        year: '2026',
+        allowYearTolerance: true,
+      }).map((r) => r.id)
+    ).toEqual(['777']);
+  });
+
+  it('builds concise fallback search queries for Bangumi-style titles without mangling years', () => {
+    expect(
+      buildFallbackSearchQueries(
+        '赛博朋克：边缘行者 2',
+        'Cyberpunk: Edgerunners 2'
+      )
+    ).toEqual(['赛博朋克：边缘行者', 'Cyberpunk: Edgerunners']);
+
+    expect(
+      buildFallbackSearchQueries(
+        '弹珠汽水瓶里的千岁同学 第2部分',
+        '千歳くんはラムネ瓶のなか 第2クール'
+      )
+    ).toEqual(['弹珠汽水瓶里的千岁同学', '千歳くんはラムネ瓶のなか']);
+
+    expect(buildFallbackSearchQueries('战斗之魂[Re] 绝界之空')).toEqual([
+      '战斗之魂Re 绝界之空',
+    ]);
+
+    expect(
+      buildFallbackSearchQueries('暗机 DARK MACHINE', 'DARK MACHINE THE ANIMATION')
+    ).toEqual(['暗机', 'DARK MACHINE THE ANIMATION']);
+
+    expect(
+      buildFallbackSearchQueries('被放逐的作弊赋予魔术师享受随心所欲的第二人生。')
+    ).toEqual(['被放逐的作弊赋予魔术师享受随心所欲的第二人生']);
+
+    // 年份数字 2077 不可被误切掉
+    expect(buildFallbackSearchQueries('赛博朋克2077')).toEqual([]);
   });
 });

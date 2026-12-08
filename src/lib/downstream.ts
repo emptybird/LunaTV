@@ -20,6 +20,7 @@ import { cleanHtmlTags } from '@/lib/utils';
 export interface ApiSearchItem {
   vod_id: string | number;
   vod_name: string;
+  vod_sub?: string;
   vod_pic?: string;
   vod_remarks?: string;
   vod_play_url?: string;
@@ -129,9 +130,12 @@ export function parseApiVodItem(
 ): SearchResult {
   const { episodes, titles } = extractEpisodesFromVodPlayUrl(item.vod_play_url);
 
+  const subTitle = item.vod_sub ? cleanHtmlTags(item.vod_sub).trim() : '';
+
   return {
     id: String(item.vod_id ?? ''),
     title: (item.vod_name || '').trim().replace(/\s+/g, ' '),
+    ...(subTitle ? { sub_title: subTitle } : {}),
     poster: item.vod_pic || '',
     episodes,
     episodes_titles: titles,
@@ -582,9 +586,14 @@ async function getDetailFromJsonApi(
       titles = episodes.map((_, idx) => String(idx + 1));
     }
 
+    const subTitle = videoDetail.vod_sub
+      ? cleanHtmlTags(videoDetail.vod_sub).trim()
+      : '';
+
     return {
       id: id.toString(),
       title: (videoDetail.vod_name || '').trim().replace(/\s+/g, ' '),
+      ...(subTitle ? { sub_title: subTitle } : {}),
       poster: videoDetail.vod_pic || '',
       episodes,
       episodes_titles: titles,

@@ -52,6 +52,9 @@ export function cacheProbedManifest(
   now = Date.now()
 ): void {
   if (!requestUrl || !content) return;
+  // 仅缓存合法的 M3U8 播放列表，防止 200 状态码的 HTML 错误页/拦截页污染缓存
+  const trimmed = content.replace(/^\uFEFF/, '').trimStart();
+  if (!trimmed.startsWith('#EXTM3U')) return;
   pruneMap(MANIFEST_CACHE, MAX_MANIFEST_ENTRIES - 1, now);
   MANIFEST_CACHE.set(requestUrl, {
     url: finalUrl || requestUrl,

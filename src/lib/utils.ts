@@ -99,8 +99,12 @@ export async function getVideoResolutionFromM3u8(
         });
 
       // 探测专用 loader：在拉取 m3u8 与首个分片时顺带写入 Probe-to-Play 缓存，
-      // 供正式播放器 0ms 复用，避免测速销毁后再从零重新拉流
+      // 供正式播放器 0ms 复用，避免测速销毁后再从零重新拉流；
+      // 同时在 WebWorker transfer 分离 ArrayBuffer 前记录首个分片的字节数与耗时，
+      // 避免 hls.js 1.6+ 在 FRAG_LOADED 中出现 data.payload.byteLength === 0 导致全部测速超时。
       let hasCachedFirstSegment = false;
+      let firstFragBytes = 0;
+      let firstFragLoadMs = 0;
       class ProbeCachingHlsLoader extends Hls.DefaultConfig.loader {
         constructor(config: any) {
           super(config);
@@ -126,11 +130,20 @@ export async function getVideoResolutionFromM3u8(
                   );
                 } else if (
                   !hasCachedFirstSegment &&
+                  !ctx?.keyInfo &&
                   ctx?.frag &&
+                  ctx?.frag?.sn !== 'initSegment' &&
                   ctx?.url &&
                   response?.data instanceof ArrayBuffer
                 ) {
                   hasCachedFirstSegment = true;
+                  firstFragBytes = response.data.byteLength || 0;
+                  if (
+                    stats?.loading &&
+                    stats.loading.end > stats.loading.start
+                  ) {
+                    firstFragLoadMs = stats.loading.end - stats.loading.start;
+                  }
                   cacheProbedSegment(
                     ctx.url,
                     response.url || ctx.url,
@@ -228,35 +241,50 @@ export async function getVideoResolutionFromM3u8(
         }
       };
 
+      const recordSpeed = (size: number, loadTimeMs: number) => {
+        if (hasSpeedCalculated || size <= 0 || loadTimeMs <= 0) return;
+        const speedKBps = size / 1024 / (loadTimeMs / 1000);
+        if (!Number.isFinite(speedKBps) || speedKBps <= 0) return;
+
+        if (speedKBps >= 1024) {
+          actualLoadSpeed = `${(speedKBps / 1024).toFixed(1)} MB/s`;
+        } else {
+          actualLoadSpeed = `${speedKBps.toFixed(1)} KB/s`;
+        }
+        hasSpeedCalculated = true;
+      };
+
       // 监听片段加载开始
       hls.on(Hls.Events.FRAG_LOADING, () => {
-        fragmentStartTime = performance.now();
+        if (fragmentStartTime === 0) {
+          fragmentStartTime = performance.now();
+        }
       });
 
       // 监听片段加载完成，只需首个分片即可计算速度
+      // 注意：hls.js 1.6+ 在 enableWorker=true 时会先通过 Transferable 将 payload 转移给 Worker，
+      // 导致 data.payload.byteLength 为 0，必须优先读取 frag.stats.loaded 或 loader 预记录的字节数。
       hls.on(Hls.Events.FRAG_LOADED, (event: any, data: any) => {
-        if (
-          fragmentStartTime > 0 &&
-          data &&
-          data.payload &&
-          !hasSpeedCalculated
-        ) {
-          const loadTime = performance.now() - fragmentStartTime;
-          const size = data.payload.byteLength || 0;
+        if (!hasSpeedCalculated && data) {
+          const stats = data?.frag?.stats;
+          const size =
+            stats?.loaded ||
+            stats?.total ||
+            data?.payload?.byteLength ||
+            firstFragBytes ||
+            0;
+          const loadTime =
+            stats?.loading && stats.loading.end > stats.loading.start
+              ? stats.loading.end - stats.loading.start
+              : firstFragLoadMs > 0
+                ? firstFragLoadMs
+                : fragmentStartTime > 0
+                  ? performance.now() - fragmentStartTime
+                  : 0;
 
-          if (loadTime > 0 && size > 0) {
-            const speedKBps = size / 1024 / (loadTime / 1000);
-
-            // 立即计算速度，无需等待更多分片
-            const avgSpeedKBps = speedKBps;
-
-            if (avgSpeedKBps >= 1024) {
-              actualLoadSpeed = `${(avgSpeedKBps / 1024).toFixed(1)} MB/s`;
-            } else {
-              actualLoadSpeed = `${avgSpeedKBps.toFixed(1)} KB/s`;
-            }
-            hasSpeedCalculated = true;
-            checkAndResolve(); // 尝试返回结果
+          if (size > 0 && loadTime > 0) {
+            recordSpeed(size, loadTime);
+            checkAndResolve();
           }
         }
       });
@@ -281,6 +309,13 @@ export async function getVideoResolutionFromM3u8(
       // 监听视频元数据加载完成
       video.onloadedmetadata = () => {
         hasMetadataLoaded = true;
+        if (!hasSpeedCalculated && firstFragBytes > 0) {
+          const fallbackLoadMs =
+            firstFragLoadMs > 0
+              ? firstFragLoadMs
+              : Math.max(1, performance.now() - (fragmentStartTime || pingStart));
+          recordSpeed(firstFragBytes, fallbackLoadMs);
+        }
         checkAndResolve(); // 尝试返回结果
       };
     });

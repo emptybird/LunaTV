@@ -33,6 +33,7 @@ export interface VideoCardProps {
   id?: string;
   source?: string;
   title?: string;
+  altTitle?: string;
   query?: string;
   poster?: string;
   episodes?: number;
@@ -61,6 +62,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
   {
     id,
     title = '',
+    altTitle = '',
     query = '',
     poster = '',
     episodes,
@@ -225,6 +227,12 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
   );
 
   const targetUrl = useMemo(() => {
+    const trimmedAltTitle = altTitle.trim();
+    const altParam =
+      trimmedAltTitle && trimmedAltTitle !== actualTitle.trim()
+        ? `&atitle=${encodeURIComponent(trimmedAltTitle)}`
+        : '';
+
     if (origin === 'live' && actualSource && actualId) {
       return `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
     }
@@ -233,7 +241,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
         actualYear ? `&year=${actualYear}` : ''
       }${actualSearchType ? `&stype=${actualSearchType}` : ''}${
         isAggregate ? '&prefer=true' : ''
-      }${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
+      }${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}${altParam}`;
     }
     if (actualSource && actualId) {
       return `/play?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
@@ -242,7 +250,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
         isAggregate ? '&prefer=true' : ''
       }${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}${
         actualSearchType ? `&stype=${actualSearchType}` : ''
-      }`;
+      }${altParam}`;
     }
     return '';
   }, [
@@ -251,6 +259,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
     actualSource,
     actualId,
     actualTitle,
+    altTitle,
     actualYear,
     isAggregate,
     actualQuery,

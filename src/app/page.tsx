@@ -392,6 +392,12 @@ function HomeClient() {
                           <VideoCard
                             from='douban'
                             title={anime.name_cn || anime.name}
+                            altTitle={
+                              anime.name &&
+                              anime.name !== (anime.name_cn || anime.name)
+                                ? anime.name
+                                : undefined
+                            }
                             poster={
                               anime.images.large ||
                               anime.images.common ||
