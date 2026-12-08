@@ -15,12 +15,13 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import Artplayer from '@/lib/artplayer';
 import {
   deleteFavorite,
-  deletePlayRecord,
   deleteSkipConfig,
   generateStorageKey,
   getAllPlayRecords,
   getSkipConfig,
   isFavorited,
+  moveFavorite,
+  movePlayRecord,
   saveFavorite,
   savePlayRecord,
   saveSkipConfig,
@@ -1311,7 +1312,59 @@ function PlayPageClient() {
     return null;
   };
 
+  // 换源后把按片源存的数据挪到新源：收藏、播放记录、跳过片头片尾配置。
+  // 手动换源和自动切换线路都走这里，避免同一部剧在收藏和继续观看里各出现两条。
+  const carrySourceDataOver = async (
+    fromSource: string,
+    fromId: string,
+    target: SearchResult,
+    targetIndex: number
+  ) => {
+    if (!fromSource || !fromId) return;
+    if (fromSource === target.source && fromId === target.id) return;
+
+    const info = {
+      title: target.title,
+      source_name: target.source_name,
+      year: target.year,
+      cover: target.poster,
+      total_episodes: target.episodes?.length || undefined,
+    };
+
+    const [favoriteResult, playRecordResult, skipConfigResult] =
+      await Promise.allSettled([
+        moveFavorite(fromSource, fromId, target.source, target.id, info),
+        movePlayRecord(fromSource, fromId, target.source, target.id, {
+          ...info,
+          index: targetIndex + 1, // 转换为1基索引
+        }),
+        (async () => {
+          await saveSkipConfig(target.source, target.id, skipConfigRef.current);
+          await deleteSkipConfig(fromSource, fromId);
+        })(),
+      ]);
+
+    if (favoriteResult.status === 'rejected') {
+      console.error('换源时迁移收藏失败:', favoriteResult.reason);
+    } else if (
+      favoriteResult.value &&
+      currentSourceRef.current === target.source &&
+      currentIdRef.current === target.id
+    ) {
+      // 迁移完成时如果还停在这个源，确保按钮显示已收藏
+      setFavorited(true);
+    }
+    if (playRecordResult.status === 'rejected') {
+      console.error('换源时迁移播放记录失败:', playRecordResult.reason);
+    }
+    if (skipConfigResult.status === 'rejected') {
+      console.error('换源时迁移跳过片头片尾配置失败:', skipConfigResult.reason);
+    }
+  };
+
   const switchToFailoverSource = (candidate: SearchResult) => {
+    const prevSource = currentSourceRef.current;
+    const prevId = currentIdRef.current;
     clearStartupWatchdog();
     waitingForFailoverRef.current = false;
     autoFailoverCountRef.current += 1;
@@ -1350,6 +1403,8 @@ function PlayPageClient() {
     setDetail(candidate);
     setCurrentEpisodeIndex(targetIndex);
     setVideoUrl(nextUrl);
+
+    void carrySourceDataOver(prevSource, prevId, candidate, targetIndex);
   };
 
   const triggerPlaybackFailure = (reason: string) => {
@@ -1429,6 +1484,8 @@ function PlayPageClient() {
     newId: string,
     newTitle: string
   ) => {
+    const prevSource = currentSourceRef.current;
+    const prevId = currentIdRef.current;
     try {
       clearStartupWatchdog();
       autoFailoverCountRef.current = 0;
@@ -1442,32 +1499,6 @@ function PlayPageClient() {
       // 记录当前播放进度（仅在同一集数切换时恢复）
       const currentPlayTime = artPlayerRef.current?.currentTime || 0;
       console.log('换源前当前播放时间:', currentPlayTime);
-
-      // 清除前一个历史记录
-      if (currentSourceRef.current && currentIdRef.current) {
-        try {
-          await deletePlayRecord(
-            currentSourceRef.current,
-            currentIdRef.current
-          );
-          console.log('已清除前一个播放记录');
-        } catch (err) {
-          console.error('清除播放记录失败:', err);
-        }
-      }
-
-      // 清除并设置下一个跳过片头片尾配置
-      if (currentSourceRef.current && currentIdRef.current) {
-        try {
-          await deleteSkipConfig(
-            currentSourceRef.current,
-            currentIdRef.current
-          );
-          await saveSkipConfig(newSource, newId, skipConfigRef.current);
-        } catch (err) {
-          console.error('清除跳过片头片尾配置失败:', err);
-        }
-      }
 
       const newDetail = availableSources.find(
         (source) => source.source === newSource && source.id === newId
@@ -1485,6 +1516,9 @@ function PlayPageClient() {
       if (!newDetail.episodes || targetIndex >= newDetail.episodes.length) {
         targetIndex = 0;
       }
+
+      // 收藏、播放记录、跳过片头片尾配置都挪到新源
+      await carrySourceDataOver(prevSource, prevId, newDetail, targetIndex);
 
       // 如果仍然是同一集数且播放进度有效，则在播放器就绪后恢复到原始进度
       if (targetIndex !== currentEpisodeIndex) {

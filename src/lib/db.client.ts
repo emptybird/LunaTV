@@ -688,6 +688,42 @@ export async function deletePlayRecord(
   }
 }
 
+/**
+ * 换源时把播放记录从旧的 source+id 挪到新的 source+id。
+ * 旧 key 没有记录时什么也不做，返回 false。
+ * 进度和保存时间沿用旧记录；片名、封面、集数等用新源的信息覆盖（空值不覆盖）。
+ * update.index 和旧记录的集数不同时，说明换到了另一集，进度归零。
+ * 新源已有更新的记录时（比如新源已经开播并存过进度）不覆盖它，只删旧记录。
+ * 先写新 key 再删旧 key：换源后还没来得及存进度就离开，记录也不会丢。
+ */
+export async function movePlayRecord(
+  fromSource: string,
+  fromId: string,
+  toSource: string,
+  toId: string,
+  update: Partial<PlayRecord> = {}
+): Promise<boolean> {
+  const fromKey = generateStorageKey(fromSource, fromId);
+  const toKey = generateStorageKey(toSource, toId);
+  if (fromKey === toKey) return false;
+
+  const allRecords = await getAllPlayRecords();
+  const oldRecord = allRecords[fromKey];
+  if (!oldRecord) return false;
+
+  const existing = allRecords[toKey];
+  if (!existing || existing.save_time < oldRecord.save_time) {
+    const patch = dropEmptyFields(update);
+    const moved: PlayRecord = { ...oldRecord, ...patch };
+    if (patch.index !== undefined && patch.index !== oldRecord.index) {
+      moved.play_time = 0;
+    }
+    await savePlayRecord(toSource, toId, moved);
+  }
+  await deletePlayRecord(fromSource, fromId);
+  return true;
+}
+
 /* ---------------- 搜索历史相关 API ---------------- */
 
 /**
@@ -1096,6 +1132,48 @@ export async function deleteFavorite(
     triggerGlobalError('删除收藏失败');
     throw err;
   }
+}
+
+/** 去掉 undefined 和空字符串，换源时新源缺的信息不覆盖旧值 */
+function dropEmptyFields<T extends object>(update: Partial<T>): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(update).filter(([, v]) => v !== undefined && v !== '')
+  ) as Partial<T>;
+}
+
+/**
+ * 换源时把收藏从旧的 source+id 挪到新的 source+id。
+ * 旧 key 没有收藏时什么也不做，返回 false。
+ * 收藏时间取两边较早的一个；片名、封面、集数等用新源的信息覆盖（空值不覆盖）。
+ * 先写新 key 再删旧 key，中途失败最多留下重复，不会丢收藏。
+ */
+export async function moveFavorite(
+  fromSource: string,
+  fromId: string,
+  toSource: string,
+  toId: string,
+  update: Partial<Favorite> = {}
+): Promise<boolean> {
+  const fromKey = generateStorageKey(fromSource, fromId);
+  const toKey = generateStorageKey(toSource, toId);
+  if (fromKey === toKey) return false;
+
+  const allFavorites = await getAllFavorites();
+  const oldFavorite = allFavorites[fromKey];
+  if (!oldFavorite) return false;
+
+  const existing = allFavorites[toKey];
+  const patch = dropEmptyFields(update);
+
+  await saveFavorite(toSource, toId, {
+    ...oldFavorite,
+    ...patch,
+    save_time: existing
+      ? Math.min(existing.save_time, oldFavorite.save_time)
+      : oldFavorite.save_time,
+  });
+  await deleteFavorite(fromSource, fromId);
+  return true;
 }
 
 /**
