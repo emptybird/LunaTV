@@ -14,6 +14,7 @@ import {
   ensureHealthSnapshotLoaded,
   saveHealthSnapshotToDb,
 } from '@/lib/source-health';
+import { runTitleIndexMaintenance } from '@/lib/title-index/maintenance';
 import { getTitleIndexDb } from '@/lib/title-index/runtime';
 import { refreshTitleIndexFromSources } from '@/lib/title-index/sources';
 import { SearchResult } from '@/lib/types';
@@ -121,6 +122,18 @@ async function refreshTitleIndex() {
     console.log('跳过片名索引：未绑定 D1');
     return;
   }
+  // 维护失败不影响热榜刷新，没写版本号，下一次 cron 会重试
+  try {
+    const maintenance = await runTitleIndexMaintenance(titleIndexDb);
+    if (maintenance.ran) {
+      console.log(
+        `片名索引维护完成(${maintenance.version}): 整理旧片名 ${maintenance.renamed} 个，导入种子 ${maintenance.seeded} 个`
+      );
+    }
+  } catch (err) {
+    console.error('片名索引维护失败:', err);
+  }
+
   try {
     const summary = await refreshTitleIndexFromSources(titleIndexDb);
     console.log(

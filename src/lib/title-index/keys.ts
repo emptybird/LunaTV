@@ -3,7 +3,7 @@
  * 只由 store.ts 动态引入，避免拖慢其他接口的冷启动。
  */
 
-import { pinyin } from 'pinyin-pro';
+import { customPinyin, pinyin } from 'pinyin-pro';
 
 import { TITLE_INDEX_LIMITS } from './normalize';
 
@@ -59,6 +59,17 @@ const POLYPHONE_FIRST_LETTERS: Readonly<Record<string, readonly string[]>> = {
   卡: ['k', 'q'],
   率: ['l', 's'],
 };
+
+/**
+ * pinyin-pro 按词也读错、而且片名里常见的词，直接指定读音。
+ * 例如「甄嬛」会被读成 zhen qiong，用户按 zhc 搜「甄嬛传」就搜不到。
+ */
+const CUSTOM_WORD_PINYIN: Readonly<Record<string, string>> = {
+  甄嬛: 'zhēn huán',
+};
+
+// 全局词典只在本模块里用到，本模块又只在写索引时才动态加载
+customPinyin(CUSTOM_WORD_PINYIN);
 
 interface Segment {
   char: string;

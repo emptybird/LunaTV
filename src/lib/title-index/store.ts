@@ -32,7 +32,7 @@ const WRITE_CHUNK_SIZE = 100;
 /** 键只含 [a-z0-9]，'~' 排在它们后面，[q, q + '~') 正好覆盖所有以 q 开头的键 */
 const PREFIX_RANGE_END = '~';
 
-// 兜底建表，与 migrations/0002_title_index.sql 保持一致
+// 兜底建表，与 migrations/0002_title_index.sql、0003_title_index_meta.sql 保持一致
 const SCHEMA_SQL = [
   `CREATE TABLE IF NOT EXISTS title_index (
     id INTEGER PRIMARY KEY,
@@ -48,6 +48,11 @@ const SCHEMA_SQL = [
     kind INTEGER NOT NULL,
     PRIMARY KEY (key, title_id)
   ) WITHOUT ROWID`,
+  `CREATE TABLE IF NOT EXISTS title_index_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
 ];
 
 const INSERT_TITLES_SQL = `

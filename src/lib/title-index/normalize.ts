@@ -29,8 +29,22 @@ const TRAILING_ZH_TAG_PATTERN =
 const TRAILING_LATIN_TAG_PATTERN =
   /(?:[\s·_-]+|([\u4e00-\u9fff]))(HD|BD|TC|TS|1080P|4K|DVD版?)$/i;
 
+/**
+ * 季数、部数后缀，如「庆余年 第二季」「还珠格格第二部」。
+ * 豆瓣习惯在季数前加空格，采集站搜索按子串匹配，带空格的片名搜不到；
+ * 剥成剧名后一条联想能搜出所有季。
+ */
+const TRAILING_SEASON_PATTERN =
+  /[\s·_-]*第[0-9一二三四五六七八九十百零]+[季部]$/;
+
 // JS 的 \s 已包含全角空格 U+3000
 const WHITESPACE_PATTERN = /\s+/g;
+
+/**
+ * 清洗规则的版本。改了 normalizeTitle 的行为就加一，
+ * cron 会据此把库里的旧片名按新规则重新整理一遍。
+ */
+export const TITLE_NORMALIZE_VERSION = 2;
 
 /**
  * 清洗片名：去掉括号注释和末尾的版本标记，合并空白。
@@ -51,16 +65,24 @@ export function normalizeTitle(raw: unknown): string | null {
 
 function stripTrailingTags(title: string): string {
   let current = title;
-  // 最多剥三层，例如「长津湖 国语 HD」
+  // 最多剥三层，例如「长津湖 国语 HD」「庆余年 第二季 国语」
   for (let i = 0; i < 3; i += 1) {
-    const next = current
-      .replace(TRAILING_ZH_TAG_PATTERN, '')
-      .replace(TRAILING_LATIN_TAG_PATTERN, '$1')
-      .trim();
+    const next = stripSeason(
+      current
+        .replace(TRAILING_ZH_TAG_PATTERN, '')
+        .replace(TRAILING_LATIN_TAG_PATTERN, '$1')
+        .trim()
+    );
     if (next === current) break;
     current = next;
   }
   return current;
+}
+
+/** 片名只剩季数时（极少见）保留原样，免得剥成空串 */
+function stripSeason(title: string): string {
+  const stripped = title.replace(TRAILING_SEASON_PATTERN, '').trim();
+  return stripped || title;
 }
 
 /**

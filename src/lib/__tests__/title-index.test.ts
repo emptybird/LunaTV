@@ -4,10 +4,16 @@
 
 import { buildTitleKeys, TITLE_KEY_KIND } from '@/lib/title-index/keys';
 import {
+  runTitleIndexMaintenance,
+  seedToSignals,
+  TitleSeed,
+} from '@/lib/title-index/maintenance';
+import {
   normalizePinyinQuery,
   normalizeTitle,
   parseResultLimit,
 } from '@/lib/title-index/normalize';
+import bundledSeed from '@/lib/title-index/seed-titles.json';
 import {
   createSearchTitleCollector,
   mergeTitleSignals,
@@ -78,8 +84,17 @@ describe('normalizeTitle', () => {
     expect(normalizeTitle('西游记(1986)')).toBe('西游记');
     expect(normalizeTitle('长津湖 [国语] HD')).toBe('长津湖');
     expect(normalizeTitle('长津湖HD')).toBe('长津湖');
-    expect(normalizeTitle('鱿鱼游戏  第二季【完结】')).toBe('鱿鱼游戏 第二季');
+    expect(normalizeTitle('鱿鱼游戏  第二季【完结】')).toBe('鱿鱼游戏');
     expect(normalizeTitle('流浪地球2 国语')).toBe('流浪地球2');
+  });
+
+  it('strips season and part suffixes so one entry covers every season', () => {
+    expect(normalizeTitle('庆余年 第一季')).toBe('庆余年');
+    expect(normalizeTitle('还珠格格第二部')).toBe('还珠格格');
+    expect(normalizeTitle('神探狄仁杰第3部')).toBe('神探狄仁杰');
+    expect(normalizeTitle('明星大侦探 第五季 国语')).toBe('明星大侦探');
+    expect(normalizeTitle('凡人修仙传 年番4')).toBe('凡人修仙传 年番4');
+    expect(normalizeTitle('第一季')).toBe('第一季');
   });
 
   it('keeps latin titles that only look like tags', () => {
@@ -142,6 +157,13 @@ describe('buildTitleKeys', () => {
     const zanghai = initialsOf('藏海传');
     expect(zanghai?.[0]).toBe('chc');
     expect(zanghai).toEqual(expect.arrayContaining(['zhc', 'chz']));
+  });
+
+  it('uses the custom reading for words pinyin-pro gets wrong', () => {
+    expect(buildTitleKeys('甄嬛传')).toMatchObject({
+      initials: 'zhc',
+      fullPinyin: 'zhenhuanchuan',
+    });
   });
 
   it('caps the number of initial variants', () => {
@@ -267,5 +289,96 @@ describe('title index store (SQLite)', () => {
     const results = await searchTitlesByPinyin(db, 'xy', 5);
     expect(results).toHaveLength(5);
     expect(results[0]).toMatchObject({ title: '西游249', heat: 250 });
+  });
+});
+
+describe('runTitleIndexMaintenance', () => {
+  const seed: TitleSeed = {
+    version: 'test-1',
+    titles: [
+      ['西游记', 9],
+      ['红楼梦', 8],
+      ['还珠格格 第二部', 7],
+    ],
+  };
+  const titlesOf = async (db: TitleIndexDb, q: string) =>
+    (await searchTitlesByPinyin(db, q, 10)).map((m) => m.title);
+
+  it('imports the seed once per version, only raising heat', async () => {
+    const db = createSqliteDb();
+    await upsertTitleSignals(db, [
+      { title: '西游记之大圣归来', heat: 20 },
+      { title: '红楼梦', heat: 15 },
+    ]);
+
+    const first = await runTitleIndexMaintenance(db, { seed });
+    expect(first).toMatchObject({ ran: true, seeded: 3 });
+    expect(await searchTitlesByPinyin(db, 'xyj', 10)).toEqual([
+      expect.objectContaining({ title: '西游记', heat: 9, match: 'exact' }),
+      expect.objectContaining({ title: '西游记之大圣归来', match: 'prefix' }),
+    ]);
+    // 种子不会压低已有的热度
+    expect((await searchTitlesByPinyin(db, 'hlm', 1))[0].heat).toBe(15);
+    expect(await titlesOf(db, 'hzgg')).toEqual(['还珠格格']);
+
+    const second = await runTitleIndexMaintenance(db, { seed });
+    expect(second).toMatchObject({ ran: false, seeded: 0 });
+
+    const next = await runTitleIndexMaintenance(db, {
+      seed: { version: 'test-2', titles: [['三国演义', 8]] },
+    });
+    expect(next).toMatchObject({ ran: true, seeded: 1 });
+    expect(await titlesOf(db, 'sgyy')).toEqual(['三国演义']);
+  });
+
+  it('merges titles stored under old rules into their cleaned names', async () => {
+    const db = createSqliteDb();
+    const insertRaw = (title: string, initials: string, heat: number) =>
+      db
+        .prepare(
+          `INSERT INTO title_index (title, initials, full_pinyin, heat, updated_at)
+           VALUES (?1, ?2, '', ?3, 0)`
+        )
+        .bind(title, initials, heat)
+        .run();
+    await upsertTitleSignals(db, [{ title: '庆余年', heat: 3 }]);
+    await insertRaw('庆余年 第一季', 'qyndyj', 10);
+    await insertRaw('庆余年 第二季', 'qyndej', 12);
+    await db
+      .prepare(
+        `INSERT INTO title_keys (key, title_id, kind)
+         SELECT 'qyndyj', id, 0 FROM title_index WHERE title = '庆余年 第一季'`
+      )
+      .run();
+
+    const result = await runTitleIndexMaintenance(db, {
+      seed: { version: 'test-1', titles: [] },
+    });
+    expect(result).toMatchObject({ ran: true, renamed: 2 });
+    expect(await searchTitlesByPinyin(db, 'qyn', 10)).toEqual([
+      expect.objectContaining({ title: '庆余年', heat: 12, match: 'exact' }),
+    ]);
+    expect(await searchTitlesByPinyin(db, 'qyndyj', 10)).toEqual([]);
+  });
+});
+
+describe('bundled title seed', () => {
+  const signals = seedToSignals(bundledSeed as unknown as TitleSeed);
+
+  it('stores cleaned, unique titles with heat below the hot lists', () => {
+    expect(signals.length).toBe(bundledSeed.titles.length);
+    expect(new Set(signals.map((s) => s.title)).size).toBe(signals.length);
+    signals.forEach(({ title, heat }) => {
+      expect(normalizeTitle(title)).toBe(title);
+      expect(heat).toBeGreaterThan(0);
+      expect(heat).toBeLessThan(TITLE_HEAT.DOUBAN_HOT);
+    });
+  });
+
+  it('covers classic titles that never show up on hot lists', () => {
+    const titles = new Set(signals.map((s) => s.title));
+    ['西游记', '红楼梦', '还珠格格', '武林外传', '名侦探柯南'].forEach((t) =>
+      expect(titles).toContain(t)
+    );
   });
 });
